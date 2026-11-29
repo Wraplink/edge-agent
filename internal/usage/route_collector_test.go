@@ -1,6 +1,7 @@
 package usage
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 )
@@ -43,5 +44,60 @@ func TestSampleAndQueueFailurePreservesBaseline(t *testing.T) {
 	}
 	if !s.last.IsZero() {
 		t.Fatal("failed collection changed baseline")
+	}
+}
+
+// Simulate a crash after the report file was written but before its
+// checkpoint was committed. Recovery must retain the delivery identity.
+func TestRouteUsageRecoversPartiallyCommittedSample(t *testing.T) {
+	dir := t.TempDir()
+	outbox, err := OpenOutbox(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 11, 6, 0, 0, 0, 0, time.UTC)
+	counter := RouteCounter{Key: "a", ClientIP: "192.0.2.1", Direction: "upload", Bytes: 100}
+	sampler := NewRouteSampler()
+	if _, err := sampler.SampleAndQueue(now, []RouteCounter{counter}, outbox, "edge-01"); err != nil {
+		t.Fatal(err)
+	}
+	counter.Bytes = 200
+	if _, err := sampler.Sample(now.Add(time.Minute), []RouteCounter{counter}); err != nil {
+		t.Fatal(err)
+	}
+	checkpoint, err := sampler.marshalCheckpoint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sequence, err := outbox.ReserveSequence()
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := Report{AgentID: "edge-01", Sequence: sequence, ClientIP: counter.ClientIP, UploadedBytes: 100, StartedAt: now, EndedAt: now.Add(time.Minute)}
+	data, err := json.Marshal(routeTransaction{Checkpoint: checkpoint, Reports: []Report{report}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := outbox.replaceRouteFile(routeTransactionFile, data); err != nil {
+		t.Fatal(err)
+	}
+	if err := outbox.Enqueue(report); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := OpenOutbox(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recovered, err := reopened.Pending()
+	if err != nil || len(recovered) != 1 || recovered[0].Sequence != sequence {
+		t.Fatalf("recovered reports = %+v, err = %v", recovered, err)
+	}
+	if err := reopened.Acknowledge(sequence); err != nil {
+		t.Fatal(err)
+	}
+	deltas, err := NewRouteSampler().SampleAndQueue(now.Add(2*time.Minute), []RouteCounter{counter}, reopened, "edge-01")
+	if err != nil || len(deltas) != 0 {
+		t.Fatalf("data was accounted twice: %+v, err = %v", deltas, err)
 	}
 }

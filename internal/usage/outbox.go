@@ -161,6 +161,9 @@ func (o *Outbox) enqueueLocked(report Report) error {
 func (o *Outbox) Pending() ([]Report, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	if err := o.recoverRouteTransactionLocked(); err != nil {
+		return nil, err
+	}
 	entries, err := os.ReadDir(o.dir)
 	if err != nil {
 		return nil, err

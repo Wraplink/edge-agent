@@ -1,34 +1,64 @@
 package usage
 
 import (
+	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"time"
 )
 
-// SampleAndQueue samples cumulative route counters and durably writes every
-// nonzero interval to the existing outbox before committing the new in-memory
-// baseline. On enqueue failure the caller MUST stop collection: retrying the
-// same interval after a partial enqueue can duplicate usage. A production
-// collector needs a transactional checkpoint/outbox batch for crash recovery.
+// SampleAndQueue commits the sample checkpoint and its reports through a
+// replayable outbox transaction. The outbox checkpoint owns the baseline.
 func (s *RouteSampler) SampleAndQueue(now time.Time, counters []RouteCounter, outbox *Outbox, agentID string) ([]RouteDelta, error) {
-	if outbox == nil {
-		return nil, fmt.Errorf("route usage outbox is required")
+	if outbox == nil || agentID == "" {
+		return nil, fmt.Errorf("route usage outbox and agent ID are required")
 	}
-	if agentID == "" {
-		return nil, fmt.Errorf("agent ID is required")
+	outbox.mu.Lock()
+	defer outbox.mu.Unlock()
+
+	if err := outbox.recoverRouteTransactionLocked(); err != nil {
+		return nil, err
 	}
-	candidate := &RouteSampler{last: s.last, previous: make(map[string]RouteCounter, len(s.previous))}
-	for k, v := range s.previous {
-		candidate.previous[k] = v
+	candidate, err := LoadRouteSampler(filepath.Join(outbox.dir, routeCheckpointFile))
+	if err != nil {
+		return nil, err
 	}
 	deltas, err := candidate.Sample(now, counters)
 	if err != nil {
 		return nil, err
 	}
-	if err := QueueRouteDeltas(outbox, agentID, deltas); err != nil {
+	checkpoint, err := candidate.marshalCheckpoint()
+	if err != nil {
 		return nil, err
 	}
-	s.previous = candidate.previous
-	s.last = candidate.last
+	tx := routeTransaction{Checkpoint: checkpoint}
+	for _, delta := range deltas {
+		if outbox.sequence == ^uint64(0) {
+			return nil, fmt.Errorf("usage sequence exhausted")
+		}
+		report := Report{
+			AgentID: agentID, Sequence: outbox.sequence + 1, ClientIP: delta.ClientIP,
+			UploadedBytes: delta.UploadedBytes, DownloadedBytes: delta.DownloadedBytes,
+			StartedAt: delta.StartedAt, EndedAt: delta.EndedAt,
+		}
+		if err := report.Validate(); err != nil {
+			return nil, err
+		}
+		if _, err := outbox.reserveSequenceLocked(report.Sequence); err != nil {
+			return nil, err
+		}
+		tx.Reports = append(tx.Reports, report)
+	}
+	data, err := json.Marshal(tx)
+	if err != nil {
+		return nil, err
+	}
+	if err := outbox.replaceRouteFile(routeTransactionFile, data); err != nil {
+		return nil, err
+	}
+	if err := outbox.recoverRouteTransactionLocked(); err != nil {
+		return nil, err
+	}
+	*s = *candidate
 	return deltas, nil
 }

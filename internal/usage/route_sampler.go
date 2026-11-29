@@ -121,10 +121,7 @@ func (s *RouteSampler) SaveCheckpoint(path string) error {
 	if s.last.IsZero() {
 		return fmt.Errorf("cannot save uninitialized route sampler")
 	}
-	data, err := json.Marshal(struct {
-		Previous map[string]RouteCounter `json:"previous"`
-		Last     time.Time               `json:"last"`
-	}{s.previous, s.last})
+	data, err := s.marshalCheckpoint()
 	if err != nil {
 		return err
 	}
@@ -190,4 +187,11 @@ func LoadRouteSampler(path string) (*RouteSampler, error) {
 		}
 	}
 	return &RouteSampler{previous: checkpoint.Previous, last: checkpoint.Last}, nil
+}
+
+func (s *RouteSampler) marshalCheckpoint() ([]byte, error) {
+	return json.Marshal(struct {
+		Previous map[string]RouteCounter `json:"previous"`
+		Last     time.Time               `json:"last"`
+	}{s.previous, s.last})
 }
