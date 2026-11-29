@@ -52,3 +52,17 @@ func TestExistingAccountingRules(t *testing.T) {
 		t.Fatal("invalid JSON accepted")
 	}
 }
+
+func TestRenderForwardRulesMergesOverlappingDestinationPorts(t *testing.T) {
+	lease := client.Lease{Type: "route", Address: "203.0.113.7", DestinationIP: "198.51.100.5", Protocol: "tcp", DestinationPortStart: 80, DestinationPortEnd: 90}
+	overlap := lease
+	overlap.DestinationPortStart = 85
+	overlap.DestinationPortEnd = 95
+	script, err := RenderForwardRules([]client.Lease{lease, overlap}, []string{"192.0.2.10"}, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(script, "ct original proto-dst 80-95") != 2 || strings.Count(script, "ct status dnat") != 2 || strings.Count(script, " counter comment ") != 2 {
+		t.Fatalf("expected one DNAT counter per direction for ports 80–95: %s", script)
+	}
+}

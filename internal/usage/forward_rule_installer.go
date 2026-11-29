@@ -5,11 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/wraplink/edge-agent/internal/client"
 	"net"
 	"os/exec"
 	"sort"
 	"strings"
+
+	"github.com/wraplink/edge-agent/internal/client"
 )
 
 // ForwardRuleInstaller owns only the dedicated route_accounting chain.
@@ -45,7 +46,8 @@ func RenderForwardRules(leases []client.Lease, clientIPs []string, table, chain 
 		clients[ip.To4().String()] = true
 	}
 	type route struct{ public, origin, proto string }
-	unique := map[route]bool{}
+	type ports struct{ start, end uint16 }
+	ranges := map[route][]ports{}
 	for _, lease := range leases {
 		if lease.Type != "route" {
 			continue
@@ -59,15 +61,22 @@ func RenderForwardRules(leases []client.Lease, clientIPs []string, table, chain 
 		if lease.Protocol == "tcp_udp" {
 			protocols = []string{"tcp", "udp"}
 		}
+		start, end := lease.DestinationPortStart, lease.DestinationPortEnd
+		if start == 0 && end == 0 {
+			end = 65535
+		} else if start == 0 || end < start {
+			return "", fmt.Errorf("invalid route port range in lease %q", lease.ID)
+		}
 		for _, proto := range protocols {
 			if proto != "tcp" && proto != "udp" {
 				return "", fmt.Errorf("invalid route protocol %q", proto)
 			}
-			unique[route{public.To4().String(), origin.To4().String(), proto}] = true
+			key := route{public.To4().String(), origin.To4().String(), proto}
+			ranges[key] = append(ranges[key], ports{start, end})
 		}
 	}
 	var routes []route
-	for r := range unique {
+	for r := range ranges {
 		routes = append(routes, r)
 	}
 	sort.Slice(routes, func(i, j int) bool {
@@ -80,19 +89,31 @@ func RenderForwardRules(leases []client.Lease, clientIPs []string, table, chain 
 	}
 	sort.Strings(addresses)
 	var script strings.Builder
-	// The chain is a filter base chain on FORWARD. Flush/rebuild in one
-	// nft transaction to avoid partially applied accounting rules.
-	// Rules are installed only after verifying the chain is empty.\n\t// Never flush: doing so can discard unreported byte counters.
+	// Merge overlapping port ranges so a forwarded packet can only match
+	// one rule per client, tuple, and direction.
 	for _, r := range routes {
-		for _, ip := range addresses {
-			id := strings.ReplaceAll(r.public+"-"+r.origin+"-"+r.proto, ".", "_")
-			for _, direction := range []string{"upload", "download"} {
-				tag := "wraplink:route-usage:" + ip + ":" + direction + ":" + id
-				if direction == "upload" {
-					fmt.Fprintf(&script, "add rule ip %s %s ip saddr %s ip daddr %s ct direction original ct original daddr %s meta l4proto %s counter comment %q\n", table, chain, ip, r.origin, r.public, r.proto, tag)
-				} else {
-					fmt.Fprintf(&script, "add rule ip %s %s ip saddr %s ip daddr %s ct direction reply ct original saddr %s ct original daddr %s meta l4proto %s counter comment %q\n", table, chain, r.origin, ip, ip, r.public, r.proto, tag)
+		original := ranges[r]
+		sort.Slice(original, func(i, j int) bool { return original[i].start < original[j].start })
+		merged := original[:0]
+		for _, span := range original {
+			if last := len(merged) - 1; last >= 0 && uint32(span.start) <= uint32(merged[last].end)+1 {
+				merged[last].end = max(merged[last].end, span.end)
+			} else {
+				merged = append(merged, span)
+			}
+		}
+		for _, span := range merged {
+			portMatch := ""
+			if span.start != 0 || span.end != 65535 {
+				portMatch = fmt.Sprintf(" ct original proto-dst %d", span.start)
+				if span.end != span.start {
+					portMatch += fmt.Sprintf("-%d", span.end)
 				}
+			}
+			id := strings.ReplaceAll(fmt.Sprintf("%s-%s-%s-%d-%d", r.public, r.origin, r.proto, span.start, span.end), ".", "_")
+			for _, ip := range addresses {
+				fmt.Fprintf(&script, "add rule ip %s %s ip saddr %s ip daddr %s ct direction original ct status dnat ct original daddr %s meta l4proto %s%s counter comment %q\n", table, chain, ip, r.origin, r.public, r.proto, portMatch, "wraplink:route-usage:"+ip+":upload:"+id)
+				fmt.Fprintf(&script, "add rule ip %s %s ip saddr %s ip daddr %s ct direction reply ct status dnat ct original saddr %s ct original daddr %s meta l4proto %s%s counter comment %q\n", table, chain, r.origin, ip, ip, r.public, r.proto, portMatch, "wraplink:route-usage:"+ip+":download:"+id)
 			}
 		}
 	}
