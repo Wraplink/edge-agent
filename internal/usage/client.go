@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // Report is a single, immutable measurement interval. Sequence must remain
@@ -18,6 +20,7 @@ type Report struct {
 	AgentID         string    `json:"agentId"`
 	Sequence        uint64    `json:"sequence"`
 	ClientIP        string    `json:"clientIp"`
+	EntitlementID   string    `json:"entitlementId,omitempty"`
 	UploadedBytes   uint64    `json:"uploadedBytes"`
 	DownloadedBytes uint64    `json:"downloadedBytes"`
 	StartedAt       time.Time `json:"startedAt"`
@@ -27,6 +30,12 @@ type Report struct {
 func (r Report) Validate() error {
 	if strings.TrimSpace(r.AgentID) == "" || r.Sequence == 0 {
 		return fmt.Errorf("agent ID and positive sequence are required")
+	}
+	if r.EntitlementID != "" {
+		id, err := uuid.Parse(r.EntitlementID)
+		if err != nil || id == uuid.Nil || id.String() != r.EntitlementID {
+			return fmt.Errorf("invalid usage entitlement ID")
+		}
 	}
 	ip := net.ParseIP(r.ClientIP)
 	if ip == nil || ip.To4() == nil {

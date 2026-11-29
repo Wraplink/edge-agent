@@ -20,7 +20,7 @@ func QueueRouteDeltas(outbox *Outbox, agentID string, deltas []RouteDelta) error
 			continue
 		}
 		report := Report{
-			AgentID: agentID, Sequence: 1, ClientIP: delta.ClientIP,
+			AgentID: agentID, Sequence: 1, ClientIP: delta.ClientIP, EntitlementID: delta.EntitlementID,
 			UploadedBytes: delta.UploadedBytes, DownloadedBytes: delta.DownloadedBytes,
 			StartedAt: delta.StartedAt, EndedAt: delta.EndedAt,
 		}
@@ -37,7 +37,7 @@ func QueueRouteDeltas(outbox *Outbox, agentID string, deltas []RouteDelta) error
 			return fmt.Errorf("reserve route usage sequence: %w", err)
 		}
 		report := Report{
-			AgentID: agentID, Sequence: sequence, ClientIP: delta.ClientIP,
+			AgentID: agentID, Sequence: sequence, ClientIP: delta.ClientIP, EntitlementID: delta.EntitlementID,
 			UploadedBytes: delta.UploadedBytes, DownloadedBytes: delta.DownloadedBytes,
 			StartedAt: delta.StartedAt, EndedAt: delta.EndedAt,
 		}

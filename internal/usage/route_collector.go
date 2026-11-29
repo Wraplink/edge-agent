@@ -37,7 +37,7 @@ func (s *RouteSampler) SampleAndQueue(now time.Time, counters []RouteCounter, ou
 			return nil, fmt.Errorf("usage sequence exhausted")
 		}
 		report := Report{
-			AgentID: agentID, Sequence: outbox.sequence + 1, ClientIP: delta.ClientIP,
+			AgentID: agentID, Sequence: outbox.sequence + 1, ClientIP: delta.ClientIP, EntitlementID: delta.EntitlementID,
 			UploadedBytes: delta.UploadedBytes, DownloadedBytes: delta.DownloadedBytes,
 			StartedAt: delta.StartedAt, EndedAt: delta.EndedAt,
 		}

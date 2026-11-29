@@ -14,10 +14,11 @@ import (
 // The caller must only supply counters from FORWARD traffic belonging to
 // WrapLink route leases, never SNI proxy or unrelated host traffic.
 type RouteCounter struct {
-	Key       string
-	ClientIP  string
-	Direction string // upload or download
-	Bytes     uint64
+	Key           string
+	ClientIP      string
+	EntitlementID string `json:",omitempty"`
+	Direction     string // upload or download
+	Bytes         uint64
 	// Retired means the kernel object can no longer count packets. The final
 	// value must remain readable until its checkpoint is durable.
 	Retired bool `json:",omitempty"`
@@ -26,6 +27,7 @@ type RouteCounter struct {
 // RouteDelta is the interval measurement for a single routed client.
 type RouteDelta struct {
 	ClientIP        string
+	EntitlementID   string
 	UploadedBytes   uint64
 	DownloadedBytes uint64
 	StartedAt       time.Time
@@ -64,7 +66,8 @@ func (s *RouteSampler) Sample(now time.Time, counters []RouteCounter) ([]RouteDe
 		s.previous, s.last = next, now
 		return nil, nil
 	}
-	totals := make(map[string]*RouteDelta)
+	type owner struct{ clientIP, entitlementID string }
+	totals := make(map[owner]*RouteDelta)
 	for key, c := range next {
 		previous, ok := s.previous[key]
 		if !ok {
@@ -73,7 +76,7 @@ func (s *RouteSampler) Sample(now time.Time, counters []RouteCounter) ([]RouteDe
 			}
 			continue // A newly installed, zeroed counter can safely join the baseline.
 		}
-		if previous.ClientIP != c.ClientIP || previous.Direction != c.Direction {
+		if previous.ClientIP != c.ClientIP || previous.EntitlementID != c.EntitlementID || previous.Direction != c.Direction {
 			return nil, fmt.Errorf("route counter identity changed for %q", key)
 		}
 		if previous.Retired && (!c.Retired || c.Bytes != previous.Bytes) {
@@ -86,10 +89,11 @@ func (s *RouteSampler) Sample(now time.Time, counters []RouteCounter) ([]RouteDe
 		if delta == 0 {
 			continue
 		}
-		entry := totals[c.ClientIP]
+		identity := owner{c.ClientIP, c.EntitlementID}
+		entry := totals[identity]
 		if entry == nil {
-			entry = &RouteDelta{ClientIP: c.ClientIP, StartedAt: s.last, EndedAt: now}
-			totals[c.ClientIP] = entry
+			entry = &RouteDelta{ClientIP: c.ClientIP, EntitlementID: c.EntitlementID, StartedAt: s.last, EndedAt: now}
+			totals[identity] = entry
 		}
 		if c.Direction == "upload" {
 			if delta > math.MaxUint64-entry.UploadedBytes {
@@ -112,7 +116,12 @@ func (s *RouteSampler) Sample(now time.Time, counters []RouteCounter) ([]RouteDe
 	for _, item := range totals {
 		result = append(result, *item)
 	}
-	sort.Slice(result, func(i, j int) bool { return result[i].ClientIP < result[j].ClientIP })
+	sort.Slice(result, func(i, j int) bool {
+		if result[i].ClientIP != result[j].ClientIP {
+			return result[i].ClientIP < result[j].ClientIP
+		}
+		return result[i].EntitlementID < result[j].EntitlementID
+	})
 	s.previous, s.last = next, now
 	return result, nil
 }

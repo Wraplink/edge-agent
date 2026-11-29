@@ -136,3 +136,33 @@ func TestRouteUsageRetirementSurvivesRestart(t *testing.T) {
 		t.Fatalf("pending = %+v, err = %v", pending, err)
 	}
 }
+
+func TestRouteUsageKeepsEntitlementsOnSharedIPSeparate(t *testing.T) {
+	outbox, err := OpenOutbox(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 11, 6, 0, 0, 0, 0, time.UTC)
+	counters := []RouteCounter{
+		{Key: "previous-grant", ClientIP: "192.0.2.1", EntitlementID: "11111111-1111-4111-8111-111111111111", Direction: "upload"},
+		{Key: "successor-grant", ClientIP: "192.0.2.1", EntitlementID: "22222222-2222-4222-8222-222222222222", Direction: "upload"},
+	}
+	sampler := NewRouteSampler()
+	if _, err := sampler.SampleAndQueue(now, counters, outbox, "edge-01"); err != nil {
+		t.Fatal(err)
+	}
+	counters[0].Bytes = 100
+	counters[1].Bytes = 250
+	if _, err := sampler.SampleAndQueue(now.Add(time.Minute), counters, outbox, "edge-01"); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := outbox.Pending()
+	if err != nil || len(pending) != 2 {
+		t.Fatalf("pending = %+v, err = %v", pending, err)
+	}
+	for i, report := range pending {
+		if report.EntitlementID != counters[i].EntitlementID || report.UploadedBytes != counters[i].Bytes {
+			t.Fatalf("incorrect attribution: %+v for %+v", report, counters[i])
+		}
+	}
+}

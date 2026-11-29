@@ -4,6 +4,7 @@ go 1.26
 
 require (
 	github.com/google/nftables v0.3.0
+	github.com/google/uuid v1.6.0
 	golang.org/x/sys v0.28.0
 	gopkg.in/yaml.v3 v3.0.1
 )
