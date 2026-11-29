@@ -37,6 +37,7 @@ type BackendConfig struct {
 	ControlKey     string   `yaml:"control_key"`
 	RoutePublicIPs []string `yaml:"route_public_ips"`
 	UsageOutboxDir string   `yaml:"usage_outbox_dir"`
+	UsageIngestKey string   `yaml:"usage_ingest_key"`
 }
 
 type DNSControlConfig struct {
@@ -121,9 +122,17 @@ func Load(filename string) (Config, error) {
 	return cfg, nil
 }
 
+// UsageKey preserves deployments that previously used the control key for ingestion.
+func (c BackendConfig) UsageKey() string {
+	if key := strings.TrimSpace(c.UsageIngestKey); key != "" {
+		return key
+	}
+	return c.ControlKey
+}
+
 func (c Config) Validate() error {
-	if c.Backend.UsageOutboxDir != "" && (c.Backend.URL == "" || c.Backend.ControlKey == "") {
-		return fmt.Errorf("backend.url and backend.control_key are required when usage_outbox_dir is configured")
+	if c.Backend.UsageOutboxDir != "" && (c.Backend.URL == "" || c.Backend.UsageKey() == "") {
+		return fmt.Errorf("backend.url and a usage ingestion key are required when usage_outbox_dir is configured")
 	}
 	if c.OriginDNS.Enabled {
 		if len(c.OriginDNS.Token) < 32 {

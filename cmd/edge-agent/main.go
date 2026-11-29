@@ -126,7 +126,7 @@ func main() {
 		if err != nil {
 			log.Fatalf("open usage outbox: %v", err)
 		}
-		sender := usage.Sender{Outbox: usageOutbox, Client: usage.Client{URL: cfg.Backend.URL, Key: cfg.Backend.ControlKey}}
+		sender := usage.Sender{Outbox: usageOutbox, Client: usage.Client{URL: cfg.Backend.URL, Key: cfg.Backend.UsageKey()}}
 		go func() {
 			ticker := time.NewTicker(10 * time.Second)
 			defer ticker.Stop()

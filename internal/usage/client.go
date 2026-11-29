@@ -51,7 +51,7 @@ func (c Client) Submit(ctx context.Context, r Report) error {
 		return err
 	}
 	if c.URL == "" || c.Key == "" {
-		return fmt.Errorf("backend URL and control key are required")
+		return fmt.Errorf("backend URL and usage ingestion key are required")
 	}
 	body, err := json.Marshal(r)
 	if err != nil {

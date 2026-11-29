@@ -16,7 +16,8 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
 FROM alpine:3.22
 RUN apk add --no-cache ca-certificates tzdata \
     && addgroup -S -g 10001 app \
-    && adduser -S -D -H -u 10001 -G app app
+    && adduser -S -D -H -u 10001 -G app app \
+    && install -d -m 0700 -o 10001 -g 10001 /var/lib/edge-agent/usage
 USER 10001:10001
 
 COPY --from=builder /out/edge-agent /edge-agent
