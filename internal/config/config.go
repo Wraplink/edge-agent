@@ -33,11 +33,12 @@ type DiagnosticsConfig struct {
 }
 
 type BackendConfig struct {
-	URL            string   `yaml:"url"`
-	ControlKey     string   `yaml:"control_key"`
-	RoutePublicIPs []string `yaml:"route_public_ips"`
-	UsageOutboxDir string   `yaml:"usage_outbox_dir"`
-	UsageIngestKey string   `yaml:"usage_ingest_key"`
+	URL               string   `yaml:"url"`
+	ControlKey        string   `yaml:"control_key"`
+	RoutePublicIPs    []string `yaml:"route_public_ips"`
+	UsageOutboxDir    string   `yaml:"usage_outbox_dir"`
+	UsageIngestKey    string   `yaml:"usage_ingest_key"`
+	RouteUsageEnabled bool     `yaml:"route_usage_enabled"`
 }
 
 type DNSControlConfig struct {
@@ -131,6 +132,9 @@ func (c BackendConfig) UsageKey() string {
 }
 
 func (c Config) Validate() error {
+	if c.Backend.RouteUsageEnabled && (c.Backend.UsageOutboxDir == "" || strings.TrimSpace(c.Backend.UsageIngestKey) == "" || c.Agent.Capacity.Route <= 0) {
+		return fmt.Errorf("Full Route usage requires backend.usage_outbox_dir, backend.usage_ingest_key, and positive agent route capacity")
+	}
 	if c.Backend.UsageOutboxDir != "" && (c.Backend.URL == "" || c.Backend.UsageKey() == "") {
 		return fmt.Errorf("backend.url and a usage ingestion key are required when usage_outbox_dir is configured")
 	}

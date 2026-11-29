@@ -143,6 +143,31 @@ func main() {
 		}()
 	}
 
+	if cfg.Backend.RouteUsageEnabled {
+		bootID, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+		if err != nil {
+			log.Fatalf("read kernel boot ID for Full Route usage: %v", err)
+		}
+		if err := usageOutbox.EnsureRouteUsageBoot(string(bootID)); err != nil {
+			log.Fatalf("initialize Full Route usage checkpoint: %v", err)
+		}
+		dataplaneManager.EnableRouteUsage()
+		go func() {
+			ticker := time.NewTicker(10 * time.Second)
+			defer ticker.Stop()
+			for {
+				if err := dataplaneManager.SampleRouteUsage(ctx, usageOutbox, cfg.Agent.ID); err != nil && ctx.Err() == nil {
+					log.Printf("Full Route usage collection failed: %v", err)
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+				}
+			}
+		}()
+	}
+
 	if cfg.Edge.SNI.Enabled {
 		address := cfg.Edge.SNI.ListenAddress
 		listener, err := net.Listen("tcp", address)

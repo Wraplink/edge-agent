@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/wraplink/edge-agent/internal/client"
+	"github.com/wraplink/edge-agent/internal/usage"
 )
 
 type Manager struct {
@@ -131,4 +132,12 @@ func (m *Manager) Remove(
 
 	delete(m.active, leaseID)
 	return nil
+}
+
+func (m *Manager) EnableRouteUsage() {
+	m.nft.usageEnabled = true
+}
+
+func (m *Manager) SampleRouteUsage(ctx context.Context, outbox *usage.Outbox, agentID string) error {
+	return m.nft.SampleRouteUsage(ctx, outbox, agentID)
 }

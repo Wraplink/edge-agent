@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 )
 
 const routeCheckpointFile = ".route-checkpoint"
@@ -77,4 +78,32 @@ func (o *Outbox) replaceRouteFile(name string, data []byte) error {
 		return err
 	}
 	return syncDirectory(o.dir)
+}
+
+// EnsureRouteUsageBoot drops the baseline only after a verified kernel reboot.
+// Pending reports remain replayable. A new kernel has no old counter objects.
+func (o *Outbox) EnsureRouteUsageBoot(bootID string) error {
+	bootID = strings.TrimSpace(bootID)
+	if bootID == "" {
+		return fmt.Errorf("kernel boot ID is required")
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if err := o.recoverRouteTransactionLocked(); err != nil {
+		return err
+	}
+	const name = ".route-boot-id"
+	previous, err := os.ReadFile(filepath.Join(o.dir, name))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if string(previous) == bootID {
+		return nil
+	}
+	if len(previous) != 0 {
+		if err := os.Remove(filepath.Join(o.dir, routeCheckpointFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return o.replaceRouteFile(name, []byte(bootID))
 }

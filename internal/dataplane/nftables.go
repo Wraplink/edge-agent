@@ -42,6 +42,8 @@ type NFT struct {
 
 	accessConfigured bool
 	accessEnforced   bool
+	usageGrants      []client.AccessGrant
+	usageEnabled     bool
 
 	routes map[string]*routeState
 }
@@ -198,6 +200,11 @@ func (n *NFT) ReplaceAllowedSources(
 		return fmt.Errorf("cannot change entitlement enforcement while route rules are active")
 	}
 
+	if n.usageEnabled {
+		if err := n.detachReassignedUsageRules(grants, enforced); err != nil {
+			return err
+		}
+	}
 	n.conn.FlushSet(n.entitledSet)
 	if len(elements) > 0 {
 		if err := n.conn.SetAddElements(n.entitledSet, elements); err != nil {
@@ -210,6 +217,10 @@ func (n *NFT) ReplaceAllowedSources(
 
 	n.accessConfigured = true
 	n.accessEnforced = enforced
+	n.usageGrants = nil
+	if enforced {
+		n.usageGrants = append(n.usageGrants, grants...)
+	}
 	return nil
 }
 

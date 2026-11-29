@@ -3,6 +3,15 @@
 package dataplane
 
 import (
+	"bufio"
+	"context"
+	"fmt"
+	"os/exec"
+	"strings"
+	"time"
+
+	"github.com/wraplink/edge-agent/internal/client"
+	"github.com/wraplink/edge-agent/internal/usage"
 	"net"
 	"os"
 	"testing"
@@ -85,5 +94,187 @@ func TestKernelRouteCounterSurvivesRuleRemoval(t *testing.T) {
 	conn.DeleteObject(counter)
 	if err := conn.Flush(); err != nil {
 		t.Fatalf("delete sampled counter: %v", err)
+	}
+}
+
+func TestKernelRouteUsageReconcilesGrantOwnership(t *testing.T) {
+	if os.Getenv("WRAPLINK_KERNEL_TEST") != "1" || os.Geteuid() != 0 {
+		t.Skip("requires CAP_NET_ADMIN in an isolated network namespace")
+	}
+	n, err := NewNFT()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		n.conn.DelTable(n.table)
+		if err := n.conn.Flush(); err != nil {
+			t.Errorf("remove test table: %v", err)
+		}
+	}()
+	ctx := context.Background()
+	n.usageEnabled = true
+	grant := client.AccessGrant{EntitlementID: "11111111-1111-4111-8111-111111111111", ClientIP: "192.0.2.1", ExpiresAt: time.Now().Add(time.Minute)}
+	if err := n.ReplaceAllowedSources(ctx, true, []client.AccessGrant{grant}); err != nil {
+		t.Fatal(err)
+	}
+	n.routes["test"] = &routeState{lease: client.Lease{Address: "198.51.100.1", DestinationIP: "203.0.113.1",
+		Protocol: "tcp_udp", DestinationPortStart: 443, DestinationPortEnd: 443}}
+	outbox, err := usage.OpenOutbox(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := n.SampleRouteUsage(ctx, outbox, "edge-test"); err != nil {
+		t.Fatal(err)
+	}
+	countRules := func(want int) {
+		t.Helper()
+		rules, err := n.routeUsageRules()
+		if err != nil || len(rules) != want {
+			t.Fatalf("accounting rules = %d, want %d, error = %v", len(rules), want, err)
+		}
+	}
+	countRules(4)
+	grant.EntitlementID = "22222222-2222-4222-8222-222222222222"
+	if err := n.ReplaceAllowedSources(ctx, true, []client.AccessGrant{grant}); err != nil {
+		t.Fatal(err)
+	}
+	countRules(0)
+	if err := n.SampleRouteUsage(ctx, outbox, "edge-test"); err != nil {
+		t.Fatal(err)
+	}
+	countRules(4)
+	objects, err := n.conn.GetObjects(n.table)
+	if err != nil || len(objects) != 4 {
+		t.Fatalf("counter objects = %d, want 4, error = %v", len(objects), err)
+	}
+}
+
+func TestKernelRouteUsageTrafficPeer(t *testing.T) {
+	role := os.Getenv("WRAPLINK_USAGE_TRAFFIC_PEER")
+	switch role {
+	case "origin":
+		conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.ParseIP("198.19.0.2"), Port: 47891})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+		fmt.Println("usage origin ready")
+		for range 2 {
+			buf := make([]byte, 64)
+			n, remote, err := conn.ReadFromUDP(buf)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := conn.WriteToUDP(buf[:n], remote); err != nil {
+				t.Fatal(err)
+			}
+		}
+	case "client":
+		ip := net.ParseIP(os.Getenv("WRAPLINK_USAGE_TARGET"))
+		conn, err := net.DialUDP("udp4", nil, &net.UDPAddr{IP: ip, Port: 47891})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+		if _, err := conn.Write([]byte("usage")); err != nil {
+			t.Fatal(err)
+		}
+		buf := make([]byte, 64)
+		n, err := conn.Read(buf)
+		if err != nil || string(buf[:n]) != "usage" {
+			t.Fatalf("probe reply = %q, err = %v", buf[:n], err)
+		}
+	default:
+		t.Skip("traffic helper")
+	}
+}
+
+func TestKernelRouteUsageCountsOnlyForwardedDNAT(t *testing.T) {
+	if os.Getenv("WRAPLINK_KERNEL_TEST") != "1" || os.Geteuid() != 0 {
+		t.Skip("requires CAP_NET_ADMIN and isolated network namespaces")
+	}
+	forwarding, err := os.ReadFile("/proc/sys/net/ipv4/ip_forward")
+	if err != nil || strings.TrimSpace(string(forwarding)) != "1" {
+		t.Skip("requires IPv4 forwarding in the isolated namespace")
+	}
+	run := func(args ...string) {
+		t.Helper()
+		if output, err := exec.Command("ip", args...).CombinedOutput(); err != nil {
+			t.Fatalf("ip %v: %v: %s", args, err, output)
+		}
+	}
+	for _, peer := range []struct{ name, edge, remote, network string }{
+		{"usage-client", "wlc-edge", "wlc-peer", "198.18.0"},
+		{"usage-origin", "wlo-edge", "wlo-peer", "198.19.0"},
+	} {
+		run("netns", "add", peer.name)
+		t.Cleanup(func() { _ = exec.Command("ip", "netns", "del", peer.name).Run() })
+		run("link", "add", peer.edge, "type", "veth", "peer", "name", peer.remote)
+		run("link", "set", peer.remote, "netns", peer.name)
+		run("addr", "add", peer.network+".1/24", "dev", peer.edge)
+		run("link", "set", peer.edge, "up")
+		run("-n", peer.name, "addr", "add", peer.network+".2/24", "dev", peer.remote)
+		run("-n", peer.name, "link", "set", peer.remote, "up")
+		run("-n", peer.name, "route", "add", "default", "via", peer.network+".1")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	n, err := NewNFT()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		n.conn.DelTable(n.table)
+		_ = n.conn.Flush()
+	}()
+	n.usageEnabled = true
+	grant := client.AccessGrant{EntitlementID: "11111111-1111-4111-8111-111111111111", ClientIP: "198.18.0.2", ExpiresAt: time.Now().Add(time.Minute)}
+	if err := n.ReplaceAllowedSources(ctx, true, []client.AccessGrant{grant}); err != nil {
+		t.Fatal(err)
+	}
+	if err := n.AddRoute(ctx, client.Lease{ID: "usage-route", Type: "route", Address: "198.18.0.1",
+		DestinationIP: "198.19.0.2", Protocol: "udp", DestinationPortStart: 47891, DestinationPortEnd: 47891}); err != nil {
+		t.Fatal(err)
+	}
+	outbox, err := usage.OpenOutbox(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := n.SampleRouteUsage(ctx, outbox, "edge-test"); err != nil {
+		t.Fatal(err)
+	}
+
+	origin := exec.CommandContext(ctx, "ip", "netns", "exec", "usage-origin", os.Args[0], "-test.run=^TestKernelRouteUsageTrafficPeer$")
+	origin.Env = append(os.Environ(), "WRAPLINK_USAGE_TRAFFIC_PEER=origin")
+	stdout, err := origin.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	origin.Stderr = os.Stderr
+	if err := origin.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = origin.Process.Kill(); _ = origin.Wait() }()
+	line, err := bufio.NewReader(stdout).ReadString('\n')
+	if err != nil || strings.TrimSpace(line) != "usage origin ready" {
+		t.Fatalf("origin startup = %q, err = %v", line, err)
+	}
+	for _, target := range []string{"198.18.0.1", "198.19.0.2"} {
+		probe := exec.CommandContext(ctx, "ip", "netns", "exec", "usage-client", os.Args[0], "-test.run=^TestKernelRouteUsageTrafficPeer$")
+		probe.Env = append(os.Environ(), "WRAPLINK_USAGE_TRAFFIC_PEER=client", "WRAPLINK_USAGE_TARGET="+target)
+		if output, err := probe.CombinedOutput(); err != nil {
+			t.Fatalf("send traffic to %s: %v: %s", target, err, output)
+		}
+	}
+	if err := n.SampleRouteUsage(ctx, outbox, "edge-test"); err != nil {
+		t.Fatal(err)
+	}
+	reports, err := outbox.Pending()
+	const packetBytes uint64 = 20 + 8 + uint64(len("usage"))
+	if err != nil || len(reports) != 1 || reports[0].EntitlementID != grant.EntitlementID ||
+		reports[0].UploadedBytes != packetBytes || reports[0].DownloadedBytes != packetBytes {
+		t.Fatalf("reports = %+v, want one routed bidirectional exchange, err = %v", reports, err)
 	}
 }

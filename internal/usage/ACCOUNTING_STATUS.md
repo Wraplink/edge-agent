@@ -1,12 +1,22 @@
-# Full Route accounting status
+# Full Route accounting
 
-This branch is an implementation foundation, not production billing support.
+The Edge Agent can collect IPv4 FORWARD traffic when
+`backend.route_usage_enabled` is enabled. It requires an outbox and the
+dedicated Backend usage ingestion key. Apply Backend migration 000102
+before enabling it.
 
-- The IPv4 FORWARD accounting chain is created by the dataplane.
-- Route counter rendering and reading are not wired into the agent runtime.
-- The rule installer refuses to flush an occupied chain because that would discard unreported bytes.
-- The outbox journals sampler checkpoints and reports together, and resumes interrupted commits before sending reports.
-- The installer currently requires an external nft executable and must be validated against the deployed image.
-- Counter rules match destination port ranges. The kernel test verifies that a named counter retains its final value after its rule is detached. Live TCP/UDP forwarding and counter lifecycle integration remain outstanding.
+- Named nftables counters are scoped to DNAT direction, public IP, origin,
+  protocol, destination port range, and the client grant.
+- When a client's entitlement changes, the agent detaches the old grant's
+  rules in the same transaction that replaces the kernel allowlist. It
+  checkpoints detached counters before deleting them.
+- The outbox journals the sample and its reports together and resumes
+  interrupted writes before sending. Backend verifies the entitlement ID
+  and measurement interval. The isolated Linux test verifies that a real
+  bidirectional UDP exchange is counted while direct forwarding to the same
+  origin is excluded.
 
-**Do not enable this feature for billing or merge as production-ready until the above gaps are resolved.**
+An interval that overlaps a Backend entitlement revocation can be rejected
+because grant updates are delivered asynchronously. A kernel restart can
+also erase bytes that were counted after the last durable sample. Treat
+the counters as usage reporting while those boundary cases are unresolved.
