@@ -103,3 +103,23 @@ func TestRouteSamplerRejectsNewCounterWithExistingUsage(t *testing.T) {
 		t.Fatalf("new zeroed counter should be accepted: %v", err)
 	}
 }
+
+func TestRouteSamplerReportsWithinMeasuredCounterLifetime(t *testing.T) {
+	now := time.Date(2026, 11, 6, 0, 0, 0, 0, time.UTC)
+	sampler := NewRouteSampler()
+	if _, err := sampler.Sample(now, nil); err != nil {
+		t.Fatal(err)
+	}
+	installed := now.Add(10 * time.Second)
+	detached := now.Add(20 * time.Second)
+	deltas, err := sampler.Sample(now.Add(time.Minute), []RouteCounter{
+		{Key: "new-counter", ClientIP: "192.0.2.1", Direction: "upload", Bytes: 100, StartedAt: installed, Retired: true, RetiredAt: detached},
+	})
+	if err != nil || len(deltas) != 1 {
+		t.Fatalf("deltas = %+v, err = %v", deltas, err)
+	}
+	got := deltas[0]
+	if !got.StartedAt.Equal(installed) || !got.EndedAt.Equal(detached) || got.UploadedBytes != 100 {
+		t.Fatalf("incorrect measurement interval: %+v", got)
+	}
+}

@@ -22,6 +22,10 @@ type RouteCounter struct {
 	// Retired means the kernel object can no longer count packets. The final
 	// value must remain readable until its checkpoint is durable.
 	Retired bool `json:",omitempty"`
+	// StartedAt is when a new, zero-valued counter was installed.
+	// RetiredAt is when its rule was detached, before the final read.
+	StartedAt time.Time `json:",omitzero"`
+	RetiredAt time.Time `json:",omitzero"`
 }
 
 // RouteDelta is the interval measurement for a single routed client.
@@ -60,26 +64,36 @@ func (s *RouteSampler) Sample(now time.Time, counters []RouteCounter) ([]RouteDe
 		if _, ok := next[c.Key]; ok {
 			return nil, fmt.Errorf("duplicate route counter key %q", c.Key)
 		}
+		c.StartedAt = c.StartedAt.UTC()
+		c.RetiredAt = c.RetiredAt.UTC()
+		if c.StartedAt.After(now) || c.RetiredAt.After(now) ||
+			(!c.RetiredAt.IsZero() && (!c.Retired || c.RetiredAt.Before(c.StartedAt))) {
+			return nil, fmt.Errorf("invalid route counter lifetime for %q", c.Key)
+		}
 		next[c.Key] = c
 	}
-	if s.last.IsZero() {
-		s.previous, s.last = next, now
-		return nil, nil
+	type owner struct {
+		clientIP, entitlementID string
+		start, end              time.Time
 	}
-	type owner struct{ clientIP, entitlementID string }
 	totals := make(map[owner]*RouteDelta)
 	for key, c := range next {
 		previous, ok := s.previous[key]
+		start := s.last
 		if !ok {
-			if c.Bytes != 0 {
-				return nil, fmt.Errorf("new route counter %q already contains %d unaccounted bytes", key, c.Bytes)
+			if c.StartedAt.IsZero() {
+				if !s.last.IsZero() && c.Bytes != 0 {
+					return nil, fmt.Errorf("new route counter %q already contains %d unaccounted bytes", key, c.Bytes)
+				}
+				continue
 			}
-			continue // A newly installed, zeroed counter can safely join the baseline.
+			start = c.StartedAt
+			previous = RouteCounter{ClientIP: c.ClientIP, EntitlementID: c.EntitlementID, Direction: c.Direction, StartedAt: c.StartedAt}
 		}
-		if previous.ClientIP != c.ClientIP || previous.EntitlementID != c.EntitlementID || previous.Direction != c.Direction {
+		if previous.ClientIP != c.ClientIP || previous.EntitlementID != c.EntitlementID || previous.Direction != c.Direction || !previous.StartedAt.Equal(c.StartedAt) {
 			return nil, fmt.Errorf("route counter identity changed for %q", key)
 		}
-		if previous.Retired && (!c.Retired || c.Bytes != previous.Bytes) {
+		if previous.Retired && (!c.Retired || c.Bytes != previous.Bytes || !previous.RetiredAt.Equal(c.RetiredAt)) {
 			return nil, fmt.Errorf("retired route counter %q changed after its final sample", key)
 		}
 		if c.Bytes < previous.Bytes {
@@ -89,10 +103,17 @@ func (s *RouteSampler) Sample(now time.Time, counters []RouteCounter) ([]RouteDe
 		if delta == 0 {
 			continue
 		}
-		identity := owner{c.ClientIP, c.EntitlementID}
+		end := now
+		if !c.RetiredAt.IsZero() {
+			end = c.RetiredAt
+		}
+		if !end.After(start) {
+			return nil, fmt.Errorf("nonzero usage outside counter lifetime for %q", key)
+		}
+		identity := owner{c.ClientIP, c.EntitlementID, start, end}
 		entry := totals[identity]
 		if entry == nil {
-			entry = &RouteDelta{ClientIP: c.ClientIP, EntitlementID: c.EntitlementID, StartedAt: s.last, EndedAt: now}
+			entry = &RouteDelta{ClientIP: c.ClientIP, EntitlementID: c.EntitlementID, StartedAt: start, EndedAt: end}
 			totals[identity] = entry
 		}
 		if c.Direction == "upload" {
@@ -120,9 +141,15 @@ func (s *RouteSampler) Sample(now time.Time, counters []RouteCounter) ([]RouteDe
 		if result[i].ClientIP != result[j].ClientIP {
 			return result[i].ClientIP < result[j].ClientIP
 		}
-		return result[i].EntitlementID < result[j].EntitlementID
+		if result[i].EntitlementID != result[j].EntitlementID {
+			return result[i].EntitlementID < result[j].EntitlementID
+		}
+		if !result[i].StartedAt.Equal(result[j].StartedAt) {
+			return result[i].StartedAt.Before(result[j].StartedAt)
+		}
+		return result[i].EndedAt.Before(result[j].EndedAt)
 	})
-	s.previous, s.last = next, now
+	s.previous, s.last = next, now.UTC()
 	return result, nil
 }
 
