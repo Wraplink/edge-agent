@@ -38,6 +38,24 @@ func (r Report) Validate() error {
 	return nil
 }
 
+type rejectedReport struct {
+	status  int
+	message string
+}
+
+func (e *rejectedReport) Error() string {
+	return fmt.Sprintf("submit usage: HTTP %d: %s", e.status, e.message)
+}
+
+func (e *rejectedReport) reportSpecific() bool {
+	switch e.status {
+	case http.StatusBadRequest, http.StatusConflict, http.StatusUnprocessableEntity:
+		return true
+	default:
+		return false
+	}
+}
+
 // Client submits already persisted usage records. It deliberately does not
 // collect counters or manage retries; callers must use a durable outbox.
 type Client struct {
@@ -75,7 +93,7 @@ func (c Client) Submit(ctx context.Context, r Report) error {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusNoContent {
 		message, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		return fmt.Errorf("submit usage: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(message)))
+		return &rejectedReport{status: resp.StatusCode, message: strings.TrimSpace(string(message))}
 	}
 	return nil
 }
