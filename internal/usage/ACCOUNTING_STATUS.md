@@ -7,6 +7,6 @@ This branch is an implementation foundation, not production billing support.
 - The rule installer refuses to flush an occupied chain because that would discard unreported bytes.
 - The outbox journals sampler checkpoints and reports together, and resumes interrupted commits before sending reports.
 - The installer currently requires an external nft executable and must be validated against the deployed image.
-- Destination port scoping, live TCP/UDP integration tests, and crash recovery remain outstanding.
+- Counter rules match destination port ranges. The kernel test verifies that a named counter retains its final value after its rule is detached. Live TCP/UDP forwarding and counter lifecycle integration remain outstanding.
 
 **Do not enable this feature for billing or merge as production-ready until the above gaps are resolved.**
