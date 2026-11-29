@@ -101,3 +101,38 @@ func TestRouteUsageRecoversPartiallyCommittedSample(t *testing.T) {
 		t.Fatalf("data was accounted twice: %+v, err = %v", deltas, err)
 	}
 }
+
+func TestRouteUsageRetirementSurvivesRestart(t *testing.T) {
+	dir := t.TempDir()
+	outbox, err := OpenOutbox(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Date(2026, 11, 6, 0, 0, 0, 0, time.UTC)
+	counter := RouteCounter{Key: "old-route", ClientIP: "192.0.2.1", Direction: "upload"}
+	sampler := NewRouteSampler()
+	if _, err := sampler.SampleAndQueue(start, []RouteCounter{counter}, outbox, "edge-01"); err != nil {
+		t.Fatal(err)
+	}
+	counter.Bytes = 100
+	counter.Retired = true
+	if _, err := sampler.SampleAndQueue(start.Add(time.Minute), []RouteCounter{counter}, outbox, "edge-01"); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := OpenOutbox(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sampler = NewRouteSampler()
+	for i, counters := range [][]RouteCounter{{counter}, nil} {
+		now := start.Add(time.Duration(i+2) * time.Minute)
+		deltas, err := sampler.SampleAndQueue(now, counters, reopened, "edge-01")
+		if err != nil || len(deltas) != 0 {
+			t.Fatalf("retirement replay %d produced %+v, err = %v", i, deltas, err)
+		}
+	}
+	pending, err := reopened.Pending()
+	if err != nil || len(pending) != 1 || pending[0].UploadedBytes != 100 {
+		t.Fatalf("pending = %+v, err = %v", pending, err)
+	}
+}

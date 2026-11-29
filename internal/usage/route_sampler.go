@@ -18,6 +18,9 @@ type RouteCounter struct {
 	ClientIP  string
 	Direction string // upload or download
 	Bytes     uint64
+	// Retired means the kernel object can no longer count packets. The final
+	// value must remain readable until its checkpoint is durable.
+	Retired bool `json:",omitempty"`
 }
 
 // RouteDelta is the interval measurement for a single routed client.
@@ -42,7 +45,7 @@ func NewRouteSampler() *RouteSampler {
 }
 
 // Sample initializes its baseline on the first call, so preexisting bytes
-// cannot be charged twice. Counter removal and reset fail closed until reconciled.
+// cannot be charged twice. Counters may disappear only after a final retirement sample.
 func (s *RouteSampler) Sample(now time.Time, counters []RouteCounter) ([]RouteDelta, error) {
 	if now.IsZero() || (!s.last.IsZero() && !now.After(s.last)) {
 		return nil, fmt.Errorf("route sample time must increase")
@@ -73,6 +76,9 @@ func (s *RouteSampler) Sample(now time.Time, counters []RouteCounter) ([]RouteDe
 		if previous.ClientIP != c.ClientIP || previous.Direction != c.Direction {
 			return nil, fmt.Errorf("route counter identity changed for %q", key)
 		}
+		if previous.Retired && (!c.Retired || c.Bytes != previous.Bytes) {
+			return nil, fmt.Errorf("retired route counter %q changed after its final sample", key)
+		}
 		if c.Bytes < previous.Bytes {
 			return nil, fmt.Errorf("route counter reset for %q: previous=%d current=%d", key, previous.Bytes, c.Bytes)
 		}
@@ -97,8 +103,8 @@ func (s *RouteSampler) Sample(now time.Time, counters []RouteCounter) ([]RouteDe
 			entry.DownloadedBytes += delta
 		}
 	}
-	for key := range s.previous {
-		if _, ok := next[key]; !ok {
+	for key, counter := range s.previous {
+		if _, ok := next[key]; !ok && !counter.Retired {
 			return nil, fmt.Errorf("route counter disappeared without reconciliation: %q", key)
 		}
 	}
