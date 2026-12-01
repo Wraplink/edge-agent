@@ -110,15 +110,15 @@ func TestSNIEnabledRequiresPositiveLimits(t *testing.T) {
 	}
 }
 
-func TestValidateRouteEgressRequiresMappingForEveryAdvertisedIP(t *testing.T) {
+func TestValidateRouteEgressAllowsPartialOverrides(t *testing.T) {
 	cfg := Config{
 		Backend: BackendConfig{RoutePublicIPs: []string{"192.0.2.2", "192.0.2.3"}},
 		Edge: EdgeConfig{RouteEgress: map[string]RouteEgressConfig{
 			"192.0.2.2": {Interface: "eth2", Gateway: "192.0.2.1", Table: 10102, RulePriority: 11002},
 		}},
 	}
-	if err := cfg.validateRouteEgress(); err == nil {
-		t.Fatal("expected an error for the unmapped route IP")
+	if err := cfg.validateRouteEgress(); err != nil {
+		t.Fatal(err)
 	}
 	cfg.Edge.RouteEgress["192.0.2.3"] = RouteEgressConfig{
 		Interface: "eth3", Gateway: "192.0.2.1", Table: 10103, RulePriority: 11003,

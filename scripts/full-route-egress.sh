@@ -4,7 +4,7 @@ set -euo pipefail
 export LC_ALL=C
 
 if [[ $# != 6 || ( $1 != apply && $1 != remove ) ]]; then
-    echo "Usage: $0 apply|remove PUBLIC_IP INTERFACE GATEWAY TABLE RULE_PRIORITY" >&2
+    echo "Usage: $0 apply|remove PUBLIC_IP INTERFACE GATEWAY TABLE RULE_PRIORITY (empty apply fields are discovered)" >&2
     exit 2
 fi
 action=$1
@@ -24,12 +24,85 @@ valid_ipv4() {
     done
 }
 
-if ! valid_ipv4 "$address" || ! valid_ipv4 "$gateway" ||
-    [[ ! $device =~ ^[a-zA-Z0-9_.-]{1,15}$ ||
-       ! $table =~ ^[1-9][0-9]{3,4}$ ||
-       ! $priority =~ ^[1-9][0-9]{3,4}$ ]] ||
-    (( table > 32765 || priority >= 32766 )); then
-    echo "Invalid Full Route interface, addresses, table or rule priority" >&2
+if ! valid_ipv4 "$address"; then
+    echo "Invalid Full Route IPv4 address: $address" >&2
+    exit 2
+fi
+
+# Hold the lock over discovery and installation so two allocations cannot
+# select the same empty priority or table.
+exec 9>/run/wraplink-full-route-egress.lock
+flock -x -w 5 9
+
+if [[ $action == apply ]]; then
+    if [[ -z $device ]]; then
+        device=$(ip -o -4 addr show | awk -v ip="$address" '
+            { split($4, addr, "/"); if (addr[1] == ip) print $2 }
+        ' | sort -u)
+        if [[ ! $device =~ ^[a-zA-Z0-9_.-]{1,15}$ ]]; then
+            echo "Cannot uniquely discover interface for $address; set edge.route_egress interface" >&2
+            exit 1
+        fi
+    fi
+    if [[ -z $gateway ]]; then
+        gateway=$(ip -o -4 route show table all default dev "$device" | awk '
+            $1 == "default" && $2 == "via" { print $3 }
+        ' | sort -u)
+        if ! valid_ipv4 "$gateway"; then
+            echo "Cannot uniquely discover an IPv4 gateway on $device for $address; set edge.route_egress gateway" >&2
+            exit 1
+        fi
+    fi
+fi
+
+for id in "$table" "$priority"; do
+    if [[ -n $id ]] && { [[ ! $id =~ ^[1-9][0-9]{3,4}$ ]] || (( id > 32765 )); }; then
+        echo "Invalid Full Route routing ID: $id" >&2
+        exit 2
+    fi
+done
+
+if [[ $action == apply && ( -z $table || -z $priority ) ]]; then
+    # Prefer the chain already installed for this IP even if a slot that was
+    # occupied at the time has since become free.
+    chains=$(nft list table ip wraplink)
+    previous_table=$(awk -v ip="$address" '
+        $1 == "chain" { chain=($2 ~ /^egress_[0-9]+$/ ? substr($2,8) : "") }
+        index($0, "ct original ip daddr " ip " ") && chain { print chain; exit }
+    ' <<< "$chains")
+    rules=$(ip -4 rule show)
+    if [[ -n $previous_table && ( -z $table || $table == "$previous_table" ) ]]; then
+        table=${table:-$previous_table}
+        printf -v previous_mark '0x%08x' "$(( (0x8000 | previous_table) << 16 ))"
+        previous_priority=$(awk -v mark="$previous_mark/0xffff0000" -v table="$previous_table" '
+            $4 == "fwmark" && $5 == mark && $6 == "lookup" && $7 == table {
+                sub(/:$/, "", $1); print $1; exit
+            }
+        ' <<< "$rules")
+        priority=${priority:-$previous_priority}
+    fi
+    if [[ -z $table || -z $priority ]]; then
+        read -r checksum _ < <(printf '%s' "$address" | cksum)
+        for ((offset=0; offset<2000; offset++)); do
+            candidate=$(( 20000 + (checksum + offset) % 2000 ))
+            if [[ -z $table ]] && { [[ -n $(ip -4 route show table "$candidate" 2>/dev/null || true) ]] ||
+                grep -Eq "[[:space:]]lookup $candidate([[:space:]]|$)" <<< "$rules" ||
+                grep -Eq "[[:space:]]chain egress_$candidate([[:space:]]|$)" <<< "$chains"; }; then
+                continue
+            fi
+            if [[ -z $priority ]] && grep -q "^$candidate:" <<< "$rules"; then
+                continue
+            fi
+            table=${table:-$candidate}
+            priority=${priority:-$candidate}
+            break
+        done
+    fi
+fi
+
+if ! valid_ipv4 "$gateway" ||
+    [[ ! $device =~ ^[a-zA-Z0-9_.-]{1,15}$ || -z $table || -z $priority ]]; then
+    echo "Missing Full Route interface, gateway, table or rule priority for $address" >&2
     exit 2
 fi
 
@@ -60,12 +133,14 @@ if [[ -z $iptables_command ]]; then
     exit 1
 fi
 
-# Serialize repeated invocations on the same host.
-exec 9>/run/wraplink-full-route-egress.lock
-flock -x -w 5 9
+existing_chain=$(nft list chain ip wraplink "$chain" 2>/dev/null || true)
+if [[ -n $existing_chain && $existing_chain != *"ct original ip daddr $address "* ]]; then
+    echo "Full Route chain $chain is already in use for another address" >&2
+    exit 1
+fi
 
 if [[ $action == remove ]]; then
-    if nft list chain ip wraplink "$chain" >/dev/null 2>&1; then
+    if [[ -n $existing_chain ]]; then
         nft -f - <<RULES
 flush chain ip wraplink $chain
 delete chain ip wraplink $chain
@@ -115,6 +190,7 @@ rollback() {
     if $route_added; then ip -4 route del "${route[@]}" || true; fi
 }
 trap rollback EXIT
+trap 'exit 143' TERM
 
 if [[ -z $existing_route ]]; then
     ip -4 route add "${route[@]}"
@@ -135,7 +211,7 @@ fi
 
 # Run after DNAT and before route lookup. Check the original client against
 # the live entitlement set on every packet, including the reply direction.
-if nft list chain ip wraplink "$chain" >/dev/null 2>&1; then
+if [[ -n $existing_chain ]]; then
     setup="flush chain ip wraplink $chain"
 else
     setup="add chain ip wraplink $chain { type filter hook prerouting priority -90; policy accept; }"
@@ -146,3 +222,4 @@ add rule ip wraplink $chain iifname "$device" meta l4proto { tcp, udp } ct statu
 RULES
 
 trap - EXIT
+printf 'Full Route egress ready ip=%s interface=%s gateway=%s table=%s priority=%s\n' "$address" "$device" "$gateway" "$table" "$priority"

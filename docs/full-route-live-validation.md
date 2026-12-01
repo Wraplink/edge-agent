@@ -62,20 +62,26 @@ Do not claim production-ready authorization until all matrix cases are reproduce
 
 ## Full Route IPs on separate interfaces
 
-For automatic host egress setup, configure `edge.route_egress` in the agent
-configuration. Provide one entry for every address in `backend.route_public_ips`.
-Each routing table and priority must be unused and unique on the host. Reserve
-the high 16 bits of the packet mark for this helper.
+Enable automatic host egress setup with `edge.auto_route_egress: true`.
+The agent discovers the interface that uniquely owns each allocated IP and
+uses its default gateway when exactly one IPv4 next hop is available on that
+interface. A default route on another interface is insufficient. Supply a
+gateway override if the interface has no unambiguous default next hop.
 
 ```yaml
 edge:
+  auto_route_egress: true
   route_egress:
     "192.0.2.2":
-      interface: eth2
       gateway: "192.0.2.1"
-      table: 10102
-      rule_priority: 11002
 ```
+
+All override fields are optional. Set `interface`, `gateway`, `table` or
+`rule_priority` when needed. Existing explicit mappings also enable egress
+setup. The helper chooses stable IDs from 20000–21999 for omitted routing IDs,
+skips occupied slots, and reuses installed rules for the same address.
+Keep this range free of explicit mappings when using discovery and reserve
+the high 16 bits of the packet mark for this helper.
 
 The Docker deployment requires host networking, effective `NET_ADMIN`, and
 Docker's `DOCKER-USER` chain. The standalone edge-agent Compose file sets
@@ -97,7 +103,8 @@ The helper marks authorized TCP and UDP DNAT flows in both directions. It routes
 them through the address's interface, permits those marked flows through
 Docker's forwarding chain, and source-NATs the origin-facing traffic to the
 allocated IP. If removing an IP from the agent configuration, retire its route
-and remove its host settings with the original mapping:
+and remove its host settings. Use the interface, gateway, table and priority
+printed in the agent's `Full Route egress ready` log:
 
 ```bash
 sudo bash scripts/full-route-egress.sh remove 192.0.2.2 eth2 192.0.2.1 10102 11002

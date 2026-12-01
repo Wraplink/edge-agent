@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/wraplink/edge-agent/internal/client"
@@ -21,11 +20,14 @@ func TestRouteEgressUsesLatestAssignedAddress(t *testing.T) {
 		t.Fatal(err)
 	}
 	manager := &Manager{}
-	manager.ConfigureRouteEgress(map[string]config.RouteEgressConfig{
+	manager.ConfigureRouteEgress(true, map[string]config.RouteEgressConfig{
 		"192.0.2.2": {Interface: "eth2", Gateway: "192.0.2.1", Table: 10102, RulePriority: 11002},
 		"192.0.2.3": {Interface: "eth3", Gateway: "192.0.2.1", Table: 10103, RulePriority: 11003},
-	})
-	for _, address := range []string{"192.0.2.2", "192.0.2.3"} {
+	}, []string{"192.0.2.2", "192.0.2.3", "192.0.2.4"})
+	if err := manager.prepareEgress(context.Background(), "192.0.2.5"); err == nil {
+		t.Fatal("accepted address outside route inventory")
+	}
+	for _, address := range []string{"192.0.2.2", "192.0.2.3", "192.0.2.4"} {
 		if err := manager.prepareEgress(context.Background(), address); err != nil {
 			t.Fatal(err)
 		}
@@ -34,12 +36,9 @@ func TestRouteEgressUsesLatestAssignedAddress(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "-s -- apply 192.0.2.2 eth2 192.0.2.1 10102 11002\n-s -- apply 192.0.2.3 eth3 192.0.2.1 10103 11003\n"
+	want := "-s -- apply 192.0.2.2 eth2 192.0.2.1 10102 11002\n-s -- apply 192.0.2.3 eth3 192.0.2.1 10103 11003\n-s -- apply 192.0.2.4    \n"
 	if string(got) != want {
 		t.Fatalf("helper calls = %q, want %q", got, want)
-	}
-	if err := manager.prepareEgress(context.Background(), "192.0.2.4"); err == nil || !strings.Contains(err.Error(), "no egress mapping") {
-		t.Fatalf("unexpected error for unmapped address: %v", err)
 	}
 }
 

@@ -66,6 +66,7 @@ type EdgeConfig struct {
 	OriginDNSMode   string                       `yaml:"origin_dns_mode"`
 	SNI             SNIConfig                    `yaml:"sni"`
 	LocalOutputDNAT bool                         `yaml:"local_output_dnat"`
+	AutoRouteEgress bool                         `yaml:"auto_route_egress"`
 	RouteEgress     map[string]RouteEgressConfig `yaml:"route_egress"`
 }
 
@@ -79,12 +80,16 @@ type RouteEgressConfig struct {
 var routeInterfaceName = regexp.MustCompile(`^[a-zA-Z0-9_.-]{1,15}$`)
 
 func (c Config) validateRouteEgress() error {
-	if len(c.Edge.RouteEgress) == 0 {
+	if !c.Edge.AutoRouteEgress && len(c.Edge.RouteEgress) == 0 {
 		return nil
 	}
 	inventory := make(map[string]bool, len(c.Backend.RoutePublicIPs))
 	for _, address := range c.Backend.RoutePublicIPs {
 		inventory[strings.TrimSpace(address)] = true
+	}
+	discovery := c.Edge.AutoRouteEgress || len(inventory) != len(c.Edge.RouteEgress)
+	for _, egress := range c.Edge.RouteEgress {
+		discovery = discovery || egress.Table == 0 || egress.RulePriority == 0
 	}
 	tables := make(map[int]bool)
 	priorities := make(map[int]bool)
@@ -93,22 +98,20 @@ func (c Config) validateRouteEgress() error {
 			return fmt.Errorf("edge.route_egress address %q is not in backend.route_public_ips", address)
 		}
 		gateway, err := netip.ParseAddr(egress.Gateway)
-		if err != nil || !gateway.Is4() || !routeInterfaceName.MatchString(egress.Interface) {
+		if (egress.Gateway != "" && (err != nil || !gateway.Is4())) ||
+			(egress.Interface != "" && !routeInterfaceName.MatchString(egress.Interface)) {
 			return fmt.Errorf("invalid interface or IPv4 gateway for edge.route_egress address %s", address)
 		}
-		if egress.Table < 1000 || egress.Table > 32765 || egress.RulePriority < 1000 || egress.RulePriority > 32765 {
-			return fmt.Errorf("edge.route_egress address %s requires a table and rule priority between 1000 and 32765", address)
+		for _, id := range []int{egress.Table, egress.RulePriority} {
+			if id != 0 && (id < 1000 || id > 32765 || (discovery && id >= 20000 && id <= 21999)) {
+				return fmt.Errorf("edge.route_egress address %s has an invalid ID (use 1000 through 32765 and reserve 20000–21999 when discovery is enabled)", address)
+			}
 		}
-		if tables[egress.Table] || priorities[egress.RulePriority] {
+		if (egress.Table != 0 && tables[egress.Table]) || (egress.RulePriority != 0 && priorities[egress.RulePriority]) {
 			return fmt.Errorf("edge.route_egress tables and rule priorities must be unique")
 		}
 		tables[egress.Table] = true
 		priorities[egress.RulePriority] = true
-	}
-	for address := range inventory {
-		if _, ok := c.Edge.RouteEgress[address]; !ok {
-			return fmt.Errorf("missing edge.route_egress mapping for %s", address)
-		}
 	}
 	return nil
 }
