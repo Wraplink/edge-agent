@@ -3,7 +3,9 @@ package config
 import (
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -59,11 +61,56 @@ type CapacityConfig struct {
 }
 
 type EdgeConfig struct {
-	Addresses       []string  `yaml:"addresses"`
-	UpstreamDNS     []string  `yaml:"upstream_dns"`
-	OriginDNSMode   string    `yaml:"origin_dns_mode"`
-	SNI             SNIConfig `yaml:"sni"`
-	LocalOutputDNAT bool      `yaml:"local_output_dnat"`
+	Addresses       []string                     `yaml:"addresses"`
+	UpstreamDNS     []string                     `yaml:"upstream_dns"`
+	OriginDNSMode   string                       `yaml:"origin_dns_mode"`
+	SNI             SNIConfig                    `yaml:"sni"`
+	LocalOutputDNAT bool                         `yaml:"local_output_dnat"`
+	RouteEgress     map[string]RouteEgressConfig `yaml:"route_egress"`
+}
+
+type RouteEgressConfig struct {
+	Interface    string `yaml:"interface"`
+	Gateway      string `yaml:"gateway"`
+	Table        int    `yaml:"table"`
+	RulePriority int    `yaml:"rule_priority"`
+}
+
+var routeInterfaceName = regexp.MustCompile(`^[a-zA-Z0-9_.-]{1,15}$`)
+
+func (c Config) validateRouteEgress() error {
+	if len(c.Edge.RouteEgress) == 0 {
+		return nil
+	}
+	inventory := make(map[string]bool, len(c.Backend.RoutePublicIPs))
+	for _, address := range c.Backend.RoutePublicIPs {
+		inventory[strings.TrimSpace(address)] = true
+	}
+	tables := make(map[int]bool)
+	priorities := make(map[int]bool)
+	for address, egress := range c.Edge.RouteEgress {
+		if !inventory[address] {
+			return fmt.Errorf("edge.route_egress address %q is not in backend.route_public_ips", address)
+		}
+		gateway, err := netip.ParseAddr(egress.Gateway)
+		if err != nil || !gateway.Is4() || !routeInterfaceName.MatchString(egress.Interface) {
+			return fmt.Errorf("invalid interface or IPv4 gateway for edge.route_egress address %s", address)
+		}
+		if egress.Table < 1000 || egress.Table > 32765 || egress.RulePriority < 1000 || egress.RulePriority > 32765 {
+			return fmt.Errorf("edge.route_egress address %s requires a table and rule priority between 1000 and 32765", address)
+		}
+		if tables[egress.Table] || priorities[egress.RulePriority] {
+			return fmt.Errorf("edge.route_egress tables and rule priorities must be unique")
+		}
+		tables[egress.Table] = true
+		priorities[egress.RulePriority] = true
+	}
+	for address := range inventory {
+		if _, ok := c.Edge.RouteEgress[address]; !ok {
+			return fmt.Errorf("missing edge.route_egress mapping for %s", address)
+		}
+	}
+	return nil
 }
 
 type SNIConfig struct {
@@ -175,6 +222,9 @@ func (c Config) Validate() error {
 		if !found {
 			return fmt.Errorf("backend.route_public_ips address %q is not listed in edge.addresses", address)
 		}
+	}
+	if err := c.validateRouteEgress(); err != nil {
+		return err
 	}
 	if c.DNSControl.URL == "" {
 		return fmt.Errorf("dns_control.url is required")

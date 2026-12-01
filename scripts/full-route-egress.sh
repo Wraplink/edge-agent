@@ -47,9 +47,22 @@ normalize_ip_output() {
     sed -E 's/[[:blank:]]+$//; s/[[:blank:]]+/ /g'
 }
 
+# Use the iptables backend that owns Docker's forwarding chain.
+iptables_command=
+for candidate in iptables iptables-nft iptables-legacy; do
+    if "$candidate" -w 5 -S DOCKER-USER >/dev/null 2>&1; then
+        iptables_command=$candidate
+        break
+    fi
+done
+if [[ -z $iptables_command ]]; then
+    echo "Docker's DOCKER-USER chain was not found" >&2
+    exit 1
+fi
+
 # Serialize repeated invocations on the same host.
 exec 9>/run/wraplink-full-route-egress.lock
-flock -x 9
+flock -x -w 5 9
 
 if [[ $action == remove ]]; then
     if nft list chain ip wraplink "$chain" >/dev/null 2>&1; then
@@ -58,11 +71,11 @@ flush chain ip wraplink $chain
 delete chain ip wraplink $chain
 RULES
     fi
-    if iptables -w -t nat -C POSTROUTING "${snat[@]}" 2>/dev/null; then
-        iptables -w -t nat -D POSTROUTING "${snat[@]}"
+    if "$iptables_command" -w 5 -t nat -C POSTROUTING "${snat[@]}" 2>/dev/null; then
+        "$iptables_command" -w 5 -t nat -D POSTROUTING "${snat[@]}"
     fi
-    if iptables -w -C DOCKER-USER "${forward[@]}" 2>/dev/null; then
-        iptables -w -D DOCKER-USER "${forward[@]}"
+    if "$iptables_command" -w 5 -C DOCKER-USER "${forward[@]}" 2>/dev/null; then
+        "$iptables_command" -w 5 -D DOCKER-USER "${forward[@]}"
     fi
     if ip -4 rule show pref "$priority" | grep -Fq "fwmark $mark/$mask lookup $table"; then
         ip -4 rule del "${lookup[@]}"
@@ -82,7 +95,6 @@ if ! ip -o -4 addr show dev "$device" | awk -v ip="$address" '
 fi
 
 nft list set ip wraplink entitled_v4 >/dev/null
-iptables -w -S DOCKER-USER >/dev/null
 existing_route=$({ ip -4 route show table "$table" 2>/dev/null || true; } | normalize_ip_output)
 existing_rule=$(ip -4 rule show pref "$priority" | normalize_ip_output)
 if [[ -n $existing_route && $existing_route != "default via $gateway dev $device onlink" ]]; then
@@ -97,8 +109,8 @@ fi
 
 route_added=false rule_added=false forward_added=false snat_added=false
 rollback() {
-    if $snat_added; then iptables -w -t nat -D POSTROUTING "${snat[@]}" || true; fi
-    if $forward_added; then iptables -w -D DOCKER-USER "${forward[@]}" || true; fi
+    if $snat_added; then "$iptables_command" -w 5 -t nat -D POSTROUTING "${snat[@]}" || true; fi
+    if $forward_added; then "$iptables_command" -w 5 -D DOCKER-USER "${forward[@]}" || true; fi
     if $rule_added; then ip -4 rule del "${lookup[@]}" || true; fi
     if $route_added; then ip -4 route del "${route[@]}" || true; fi
 }
@@ -112,12 +124,12 @@ if [[ -z $existing_rule ]]; then
     ip -4 rule add "${lookup[@]}"
     rule_added=true
 fi
-if ! iptables -w -C DOCKER-USER "${forward[@]}" 2>/dev/null; then
-    iptables -w -I DOCKER-USER 1 "${forward[@]}"
+if ! "$iptables_command" -w 5 -C DOCKER-USER "${forward[@]}" 2>/dev/null; then
+    "$iptables_command" -w 5 -I DOCKER-USER 1 "${forward[@]}"
     forward_added=true
 fi
-if ! iptables -w -t nat -C POSTROUTING "${snat[@]}" 2>/dev/null; then
-    iptables -w -t nat -I POSTROUTING 1 "${snat[@]}"
+if ! "$iptables_command" -w 5 -t nat -C POSTROUTING "${snat[@]}" 2>/dev/null; then
+    "$iptables_command" -w 5 -t nat -I POSTROUTING 1 "${snat[@]}"
     snat_added=true
 fi
 

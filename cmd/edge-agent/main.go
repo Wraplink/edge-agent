@@ -62,6 +62,8 @@ func main() {
 		log.Fatalf("create dataplane manager: %v", err)
 	}
 
+	dataplaneManager.ConfigureRouteEgress(cfg.Edge.RouteEgress)
+
 	service := agent.New(
 		cfg.Agent.ID,
 		cfg.Agent.Region,

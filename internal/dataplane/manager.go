@@ -13,7 +13,8 @@ import (
 type Manager struct {
 	mu sync.Mutex
 
-	nft *NFT
+	nft           *NFT
+	prepareEgress func(context.Context, string) error
 
 	active map[string]client.Lease
 }
@@ -99,6 +100,11 @@ func (m *Manager) Apply(
 		return nil
 	}
 
+	if m.prepareEgress != nil {
+		if err := m.prepareEgress(ctx, lease.Address); err != nil {
+			return fmt.Errorf("prepare Full Route egress for %s: %w", lease.Address, err)
+		}
+	}
 	if err := m.nft.AddRoute(ctx, lease); err != nil {
 		return fmt.Errorf("add nft route %s: %w", lease.ID, err)
 	}

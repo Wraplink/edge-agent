@@ -62,30 +62,48 @@ Do not claim production-ready authorization until all matrix cases are reproduce
 
 ## Full Route IPs on separate interfaces
 
-On a Docker edge with a separate uplink for each Full Route IPv4 address, use
-`scripts/full-route-egress.sh` as root on the host after Docker and the edge agent
-have started. The helper requires Bash, iproute2, nftables, iptables using the
-host's Docker firewall backend, and flock. Enable IPv4 forwarding and verify that
-the provider gateway is reachable on each interface before applying the setup.
+For automatic host egress setup, configure `edge.route_egress` in the agent
+configuration. Provide one entry for every address in `backend.route_public_ips`.
+Each routing table and priority must be unused and unique on the host. Reserve
+the high 16 bits of the packet mark for this helper.
 
-For each dedicated route address, choose an unused routing table and rule
-priority. Reserve the high 16 bits of the packet mark for this helper on the
-host. Use the same arguments with `remove` to undo that address's setup.
-
-```bash
-sudo bash scripts/full-route-egress.sh apply 192.0.2.2 eth2 192.0.2.1 10102 11002
+```yaml
+edge:
+  route_egress:
+    "192.0.2.2":
+      interface: eth2
+      gateway: "192.0.2.1"
+      table: 10102
+      rule_priority: 11002
 ```
+
+The Docker deployment requires host networking, effective `NET_ADMIN`, and
+Docker's `DOCKER-USER` chain. The standalone edge-agent Compose file sets
+`user: "0:0"`. If using Platform Compose, set that user on the edge-agent
+service before enabling this feature. For native deployment, install Bash,
+iproute2, nftables, iptables and flock and run the agent with host network
+administration privileges. Verify that IPv4 forwarding is enabled and each
+gateway is reachable through its configured interface.
+
+Before applying each new lease, the agent selects the mapping by the latest
+assigned public IP and applies the helper. It acknowledges activation after
+both host egress setup and DNAT installation succeed. Rules are reusable
+across leases and the existing lease reconciliation applies new origin and
+port settings when DNS Control replaces an assignment. The next lease after
+an agent or host restart rechecks the helper setup. Active connections may
+retain their original conntrack translations until they close or expire.
 
 The helper marks authorized TCP and UDP DNAT flows in both directions. It routes
 them through the address's interface, permits those marked flows through
 Docker's forwarding chain, and source-NATs the origin-facing traffic to the
-allocated IP. It matches the original connection destination, so Backend may
-change the upstream origin without regenerating the host configuration.
+allocated IP. If removing an IP from the agent configuration, retire its route
+and remove its host settings with the original mapping:
 
-Reapply after a host reboot or after the host firewall or the agent's nftables
-table is recreated. On systems with a startup manager, run the same command
-after Docker and once the agent has created `ip wraplink entitled_v4`. Verify
-with a client on an active entitlement and a capture that shows the original
-SYN, the translated SYN to the origin, the origin reply and the translated reply
-to the client all on the expected interface. Check UDP separately with an
-application request that expects a response.
+```bash
+sudo bash scripts/full-route-egress.sh remove 192.0.2.2 eth2 192.0.2.1 10102 11002
+```
+
+Verify with a client on an active entitlement and a capture that shows the
+original SYN, the translated SYN to the origin, the origin reply and the
+translated reply to the client all on the expected interface. Check UDP
+separately with an application request that expects a response.
