@@ -59,3 +59,33 @@ Do not claim production-ready authorization until all matrix cases are reproduce
 - A rule matched against the original destination before DNAT may not cover all reply-direction packets. Validate actual bidirectional flow behavior.
 - Reconciliation currently removes and reinstalls some lease rules in separate flush operations. Verify restart and replacement fail-closed properties under real traffic.
 - Old or orphaned lease rules must not bypass source checks.
+
+## Full Route IPs on separate interfaces
+
+On a Docker edge with a separate uplink for each Full Route IPv4 address, use
+`scripts/full-route-egress.sh` as root on the host after Docker and the edge agent
+have started. The helper requires Bash, iproute2, nftables, iptables using the
+host's Docker firewall backend, and flock. Enable IPv4 forwarding and verify that
+the provider gateway is reachable on each interface before applying the setup.
+
+For each dedicated route address, choose an unused routing table and rule
+priority. Reserve the high 16 bits of the packet mark for this helper on the
+host. Use the same arguments with `remove` to undo that address's setup.
+
+```bash
+sudo bash scripts/full-route-egress.sh apply 192.0.2.2 eth2 192.0.2.1 10102 11002
+```
+
+The helper marks authorized TCP and UDP DNAT flows in both directions. It routes
+them through the address's interface, permits those marked flows through
+Docker's forwarding chain, and source-NATs the origin-facing traffic to the
+allocated IP. It matches the original connection destination, so Backend may
+change the upstream origin without regenerating the host configuration.
+
+Reapply after a host reboot or after the host firewall or the agent's nftables
+table is recreated. On systems with a startup manager, run the same command
+after Docker and once the agent has created `ip wraplink entitled_v4`. Verify
+with a client on an active entitlement and a capture that shows the original
+SYN, the translated SYN to the origin, the origin reply and the translated reply
+to the client all on the expected interface. Check UDP separately with an
+application request that expects a response.
