@@ -54,7 +54,7 @@ func main() {
 		SNIEnabled:       cfg.Edge.SNI.Enabled,
 		SNIListenAddress: cfg.Edge.SNI.ListenAddress,
 	})
-	sniAllocator := allocator.NewSNI(cfg.Edge.Addresses)
+	sniAllocator := allocator.NewSNI(cfg.Edge.Addresses, cfg.Backend.RoutePublicIPs)
 	routeAllocator := allocator.NewRoute(cfg.Edge.Addresses)
 
 	dataplaneManager, err := dataplane.NewManager(cfg.Edge.LocalOutputDNAT)

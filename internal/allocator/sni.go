@@ -3,6 +3,7 @@ package allocator
 import (
 	"context"
 	"fmt"
+	"net/netip"
 	"strings"
 	"sync"
 )
@@ -13,8 +14,15 @@ type SNI struct {
 	assigned  map[string]string
 }
 
-func NewSNI(addresses []string) *SNI {
+func NewSNI(addresses, routeAddresses []string) *SNI {
 	cleaned := make([]string, 0, len(addresses))
+	unreserved := make([]string, 0, len(addresses))
+	reserved := make(map[netip.Addr]bool, len(routeAddresses))
+	for _, address := range routeAddresses {
+		if ip, err := netip.ParseAddr(strings.TrimSpace(address)); err == nil {
+			reserved[ip.Unmap()] = true
+		}
+	}
 
 	for _, address := range addresses {
 		address = strings.TrimSpace(address)
@@ -24,6 +32,14 @@ func NewSNI(addresses []string) *SNI {
 		}
 
 		cleaned = append(cleaned, address)
+		if ip, err := netip.ParseAddr(address); err == nil && ip.Unmap().Is4() && !reserved[ip.Unmap()] {
+			unreserved = append(unreserved, address)
+		}
+	}
+
+	// Preserve shared-address deployments that have no separate SNI IPv4.
+	if len(reserved) > 0 && len(unreserved) > 0 {
+		cleaned = unreserved
 	}
 
 	return &SNI{
