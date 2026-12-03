@@ -21,6 +21,6 @@ RUN apk add --no-cache ca-certificates tzdata bash iproute2 iptables nftables ut
 USER 10001:10001
 
 COPY --from=builder /out/edge-agent /edge-agent
-COPY config.yml /etc/edge-agent/config.yml
+COPY config.yml.example /etc/edge-agent/config.yml
 
 ENTRYPOINT ["/edge-agent", "-config", "/etc/edge-agent/config.yml"]

@@ -70,6 +70,8 @@ NETWORK_CONTROL_KEY=<secret>
 
 `DNS_CONTROL_AGENT_TOKEN` must match the dedicated DNS Control registration token on the central platform. Do **not** substitute the general `DNS_CONTROL_API_TOKEN`. The `EDGE_PUBLIC_IP` is the inbound address advertised by the agent; it may differ from the **egress** IP seen by central Nginx when NAT or outbound proxies are in use.
 
+On a fresh standalone checkout, run `cp config.yml.example config.yml` and edit the local `config.yml`. Keep your existing config when upgrading.
+
 `config.yml` references these values with `${VARIABLE}`; the Go config loader expands them at runtime. Compose `env_file` passes `.env.local` into the container. Missing variables cause configuration failure. Set `edge.addresses` only to IPs assigned to this host; do not duplicate addresses.
 
 Initially use `EDGE_ROUTE_CAPACITY=0` and `backend.route_public_ips: []`. Full Route requires dedicated public IPv4 or IPv6 addresses, corresponding route inventory in Backend, and reviewed nftables forwarding rules; do not enable it on a single SNI IP without planning.
