@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -48,13 +49,18 @@ func main() {
 	log.Printf("capacity: sni=%d route=%d", cfg.Agent.Capacity.SNI, cfg.Agent.Capacity.Route)
 
 	dnsClient := client.New(cfg.DNSControl.URL, cfg.DNSControl.Token)
+	bindAddresses := cfg.Edge.SNI.BindAddresses()
+	sniAddresses := sniListenerAddresses(cfg.Edge.SNI, cfg.Edge.Addresses)
+	if cfg.Edge.SNI.Enabled && len(cfg.Edge.SNI.ListenAddresses) > 0 && len(sniAddresses) == 0 {
+		log.Fatal("no advertised edge.addresses match the configured SNI listeners")
+	}
 	dnsClient.SetDiagnostics(client.Diagnostics{
 		AdvertisedIPs:    cfg.Edge.Addresses,
 		UpstreamDNS:      cfg.Edge.UpstreamDNS,
 		SNIEnabled:       cfg.Edge.SNI.Enabled,
-		SNIListenAddress: cfg.Edge.SNI.ListenAddress,
+		SNIListenAddress: strings.Join(bindAddresses, ", "),
 	})
-	sniAllocator := allocator.NewSNI(sniListenerAddresses(cfg.Edge.SNI.ListenAddress, cfg.Edge.Addresses), cfg.Backend.RoutePublicIPs)
+	sniAllocator := allocator.NewSNI(sniAddresses, cfg.Backend.RoutePublicIPs)
 	routeAllocator := allocator.NewRoute(cfg.Edge.Addresses)
 
 	dataplaneManager, err := dataplane.NewManager(cfg.Edge.LocalOutputDNAT)
@@ -174,10 +180,17 @@ func main() {
 	}
 
 	if cfg.Edge.SNI.Enabled {
-		address := cfg.Edge.SNI.ListenAddress
-		listener, err := net.Listen("tcp", address)
-		if err != nil {
-			log.Fatalf("start SNI listener: %v", err)
+		listeners := make([]net.Listener, 0, len(bindAddresses))
+		for _, address := range bindAddresses {
+			listener, err := net.Listen("tcp", address)
+			if err != nil {
+				for _, bound := range listeners {
+					_ = bound.Close()
+				}
+				log.Fatalf("start SNI listener %s: %v", address, err)
+			}
+			listeners = append(listeners, listener)
+			log.Printf("SNI listener started address=%s", listener.Addr())
 		}
 		proxy := &sniproxy.Proxy{
 			Access:             authorizer,
@@ -283,13 +296,12 @@ func main() {
 		}
 		service.SetSNIForwarder(proxy)
 		go func() {
-			if err := proxy.Serve(ctx, listener); err != nil {
+			if err := proxy.Serve(ctx, listeners...); err != nil {
 				log.Printf("SNI listener stopped: %v", err)
 				reportAlert("sni_listener_stopped", "SNI listener stopped unexpectedly")
 				cancel()
 			}
 		}()
-		log.Printf("SNI listener started address=%s", listener.Addr())
 	}
 
 	if err := service.Run(ctx); err != nil {
@@ -365,8 +377,22 @@ func startAccessDiagnostics(ctx context.Context, authorizer *sniproxy.Authorizer
 
 // Preserve wildcard listener behavior and avoid advertising the opposite
 // address family when the listener is bound to an IP literal.
-func sniListenerAddresses(listen string, addresses []string) []string {
-	host, _, _ := net.SplitHostPort(listen)
+func sniListenerAddresses(cfg config.SNIConfig, addresses []string) []string {
+	if len(cfg.ListenAddresses) > 0 {
+		bound := make(map[string]bool, len(cfg.ListenAddresses))
+		for _, address := range cfg.ListenAddresses {
+			host, _, _ := net.SplitHostPort(address)
+			bound[net.ParseIP(host).String()] = true
+		}
+		var supported []string
+		for _, address := range addresses {
+			if bound[net.ParseIP(address).String()] {
+				supported = append(supported, address)
+			}
+		}
+		return supported
+	}
+	host, _, _ := net.SplitHostPort(cfg.ListenAddress)
 	ip := net.ParseIP(host)
 	if ip == nil || (ip.To4() == nil && ip.IsUnspecified()) {
 		return addresses

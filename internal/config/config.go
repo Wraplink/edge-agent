@@ -119,9 +119,18 @@ func (c Config) validateRouteEgress() error {
 
 type SNIConfig struct {
 	Enabled            bool          `yaml:"enabled"`
+	ListenAddresses    []string      `yaml:"listen_addresses"`
 	ListenAddress      string        `yaml:"listen_address"`
 	MaxConnections     int           `yaml:"max_connections"`
 	ClientHelloTimeout time.Duration `yaml:"client_hello_timeout"`
+}
+
+// BindAddresses returns the explicit listener list when configured.
+func (c SNIConfig) BindAddresses() []string {
+	if len(c.ListenAddresses) > 0 {
+		return c.ListenAddresses
+	}
+	return []string{c.ListenAddress}
 }
 
 func Load(filename string) (Config, error) {
@@ -157,6 +166,9 @@ func Load(filename string) (Config, error) {
 	cfg.Agent.ID = strings.TrimSpace(cfg.Agent.ID)
 	cfg.Agent.Region = strings.TrimSpace(cfg.Agent.Region)
 	cfg.Edge.SNI.ListenAddress = strings.TrimSpace(cfg.Edge.SNI.ListenAddress)
+	for i, address := range cfg.Edge.SNI.ListenAddresses {
+		cfg.Edge.SNI.ListenAddresses[i] = strings.TrimSpace(address)
+	}
 	cfg.Diagnostics.ListenAddress = strings.TrimSpace(cfg.Diagnostics.ListenAddress)
 	if len(cfg.Edge.UpstreamDNS) == 0 {
 		cfg.Edge.UpstreamDNS = []string{"1.1.1.1:53", "8.8.8.8:53"}
@@ -287,11 +299,22 @@ func (c Config) Validate() error {
 		return fmt.Errorf("edge.sni.client_hello_timeout must be greater than zero when enabled")
 	}
 	if c.Edge.SNI.Enabled {
-		if c.Edge.SNI.ListenAddress == "" {
-			return fmt.Errorf("edge.sni.listen_address is required when enabled")
+		if len(c.Edge.SNI.ListenAddresses) == 0 {
+			if _, _, err := net.SplitHostPort(c.Edge.SNI.ListenAddress); err != nil {
+				return fmt.Errorf("edge.sni.listen_address: %w", err)
+			}
 		}
-		if _, _, err := net.SplitHostPort(c.Edge.SNI.ListenAddress); err != nil {
-			return fmt.Errorf("edge.sni.listen_address: %w", err)
+		seen := make(map[netip.AddrPort]bool)
+		for _, address := range c.Edge.SNI.ListenAddresses {
+			endpoint, err := netip.ParseAddrPort(address)
+			if err != nil || endpoint.Addr().Unmap().IsUnspecified() || endpoint.Addr().Zone() != "" || endpoint.Port() == 0 {
+				return fmt.Errorf("edge.sni.listen_addresses requires specific IP addresses and nonzero ports: %q", address)
+			}
+			endpoint = netip.AddrPortFrom(endpoint.Addr().Unmap(), endpoint.Port())
+			if seen[endpoint] {
+				return fmt.Errorf("duplicate edge.sni.listen_addresses entry: %q", address)
+			}
+			seen[endpoint] = true
 		}
 	}
 	for _, upstream := range c.Edge.UpstreamDNS {

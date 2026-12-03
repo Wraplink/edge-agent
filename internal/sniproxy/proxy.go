@@ -145,17 +145,53 @@ func (p *Proxy) Remove(domain string) {
 	}
 }
 
-func (p *Proxy) Serve(ctx context.Context, listener net.Listener) error {
-	if err := ctx.Err(); err != nil {
-		_ = listener.Close()
+func (p *Proxy) Serve(ctx context.Context, listeners ...net.Listener) error {
+	if len(listeners) == 0 {
+		return fmt.Errorf("at least one SNI listener is required")
+	}
+	defer func() {
+		for _, listener := range listeners {
+			_ = listener.Close()
+		}
+	}()
+	if ctx.Err() != nil {
 		return nil
 	}
 	if p.Access == nil {
 		return fmt.Errorf("SNI authorization is required")
 	}
-	var handlers sync.WaitGroup
+
+	acceptCtx, stopAccepting := context.WithCancel(ctx)
+	var acceptors, handlers sync.WaitGroup
+	type accepted struct {
+		conn net.Conn
+		err  error
+	}
+	results := make(chan accepted)
+	for _, listener := range listeners {
+		acceptors.Go(func() {
+			for {
+				conn, err := listener.Accept()
+				select {
+				case results <- accepted{conn, err}:
+				case <-acceptCtx.Done():
+					if conn != nil {
+						_ = conn.Close()
+					}
+					return
+				}
+				if err != nil {
+					return
+				}
+			}
+		})
+	}
 	defer func() {
-		_ = listener.Close()
+		stopAccepting()
+		for _, listener := range listeners {
+			_ = listener.Close()
+		}
+		acceptors.Wait()
 		p.mu.Lock()
 		connections := make([]net.Conn, 0, len(p.active))
 		for conn := range p.active {
@@ -167,32 +203,26 @@ func (p *Proxy) Serve(ctx context.Context, listener net.Listener) error {
 		}
 		handlers.Wait()
 	}()
-	stopListener := make(chan struct{})
-	defer close(stopListener)
-	go func() {
-		select {
-		case <-ctx.Done():
-			_ = listener.Close()
-		case <-stopListener:
-		}
-	}()
 	limit := p.MaxConnections
 	if limit <= 0 {
 		limit = 1024
 	}
 	slots := make(chan struct{}, limit)
 	for {
-		conn, err := listener.Accept()
-		if err == nil && ctx.Err() != nil {
-			_ = conn.Close()
+		var conn net.Conn
+		select {
+		case <-ctx.Done():
 			return nil
-		}
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil
+		case result := <-results:
+			if result.err != nil {
+				if ctx.Err() != nil {
+					return nil
+				}
+				return result.err
 			}
-			return err
+			conn = result.conn
 		}
+
 		select {
 		case slots <- struct{}{}:
 			if ctx.Err() != nil {

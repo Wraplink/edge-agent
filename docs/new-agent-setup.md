@@ -229,3 +229,30 @@ Upgrade the Edge Agents and DNS Control before enabling IPv6 entitlements or adv
 List the host's reachable IPv4 and IPv6 addresses under `edge.addresses`. Use a dual-stack SNI listener such as `"[::]:443"` on Linux and permit inbound IPv6 TCP/443. Keep the SNI addresses separate from the dedicated addresses listed under `backend.route_public_ips`.
 
 For IPv6 Full Route, enable `net.ipv6.conf.all.forwarding=1` on the edge host and confirm that the host retains a working IPv6 default route. Configure IPv6 forwarding and source NAT in the host firewall or use automatic route egress on a host with an IPv6 Docker `DOCKER-USER` chain. The automatic setup uses `ip6tables` and an IPv6 gateway. If the gateway is ambiguous, set `edge.route_egress` for the assigned address. Verify the IPv6 lease and TCP and UDP traffic before using it with a console.
+
+### Bind SNI to selected public IPs
+
+On a host with multiple public IPs, configure explicit listeners under
+`edge.sni.listen_addresses`. Replace these example addresses with addresses
+assigned to the edge host.
+
+```yaml
+edge:
+  addresses:
+    - "192.0.2.10"
+    - "2001:db8::10"
+  sni:
+    listen_addresses:
+      - "192.0.2.10:443"
+      - "[2001:db8::10]:443"
+```
+
+Merge the example into your existing `edge` and `sni` sections. A nonempty
+`listen_addresses` list takes precedence over `listen_address`. The agent
+advertises an SNI address only if it appears in both lists. All SNI listeners
+share authorization and the configured connection limit. If a configured
+address cannot be bound, startup fails.
+
+With the repository's Docker Compose deployment, apply the change with
+`docker compose up -d --build --no-deps edge-agent`. Verify the listening
+addresses with `ss -lntp 'sport = :443'`.

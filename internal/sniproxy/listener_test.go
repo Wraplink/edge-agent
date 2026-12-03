@@ -48,6 +48,9 @@ func TestListenerRejectsConnectionsAboveLimit(t *testing.T) {
 	if err := auth.Replace(true, []client.AccessGrant{{
 		ClientIP:  "127.0.0.1",
 		ExpiresAt: time.Now().Add(time.Minute),
+	}, {
+		ClientIP:  "::1",
+		ExpiresAt: time.Now().Add(time.Minute),
 	}}); err != nil {
 		t.Fatal(err)
 	}
@@ -55,18 +58,24 @@ func TestListenerRejectsConnectionsAboveLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer listener.Close()
+	other, err := net.Listen("tcp6", "[::1]:0")
+	if err != nil {
+		t.Skipf("IPv6 loopback unavailable: %v", err)
+	}
+	defer other.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	proxy := &Proxy{Access: auth, MaxConnections: 1}
 	done := make(chan error, 1)
-	go func() { done <- proxy.Serve(ctx, listener) }()
+	go func() { done <- proxy.Serve(ctx, listener, other) }()
 	first, err := net.DialTimeout("tcp", listener.Addr().String(), time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer first.Close()
 	time.Sleep(100 * time.Millisecond)
-	second, err := net.DialTimeout("tcp", listener.Addr().String(), time.Second)
+	second, err := net.DialTimeout("tcp", other.Addr().String(), time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}

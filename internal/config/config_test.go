@@ -86,6 +86,26 @@ func TestSNIListenerConfiguration(t *testing.T) {
 	}
 }
 
+func TestExplicitSNIListenerConfiguration(t *testing.T) {
+	t.Setenv("DNS_CONTROL_API_URL", "http://127.0.0.1:8080")
+	t.Setenv("DNS_CONTROL_API_TOKEN", "example-local-token")
+	enabled := testConfig + "  sni:\n    enabled: true\n    listen_address: ':443'\n    listen_addresses: ['192.0.2.1:443', '[2001:db8::1]:443']\n    max_connections: 1024\n    client_hello_timeout: 5s\n"
+	cfg, err := Load(writeTestConfig(t, enabled))
+	if err != nil {
+		t.Fatal(err)
+	}
+	addresses := cfg.Edge.SNI.BindAddresses()
+	if len(addresses) != 2 || addresses[0] != "192.0.2.1:443" || addresses[1] != "[2001:db8::1]:443" {
+		t.Fatalf("unexpected bind addresses: %v", addresses)
+	}
+	for _, invalid := range []string{"[::]:443", "[::ffff:192.0.2.1]:443"} {
+		config := strings.Replace(enabled, "[2001:db8::1]:443", invalid, 1)
+		if _, err := Load(writeTestConfig(t, config)); err == nil {
+			t.Fatalf("expected rejection of %q", invalid)
+		}
+	}
+}
+
 func TestSNIEnabledRequiresPositiveLimits(t *testing.T) {
 	t.Setenv("DNS_CONTROL_API_URL", "http://127.0.0.1:8080")
 	t.Setenv("DNS_CONTROL_API_TOKEN", "example-local-token")
