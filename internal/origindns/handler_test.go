@@ -101,7 +101,7 @@ func TestOriginDNSQuestionTypes(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			query := dnsmessage.Message{
-				Header: dnsmessage.Header{ID: 123, RecursionDesired: true},
+				Header:    dnsmessage.Header{ID: 123, RecursionDesired: true},
 				Questions: []dnsmessage.Question{{Name: name, Type: tc.kind, Class: dnsmessage.ClassINET}},
 			}
 			wire, err := query.Pack()
