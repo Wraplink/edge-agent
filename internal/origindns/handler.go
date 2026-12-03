@@ -49,7 +49,13 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid DNS question", 400)
 		return
 	}
-	if question.Type != dnsmessage.TypeA && question.Type != dnsmessage.TypeAAAA && question.Type != dnsmessage.TypeCNAME {
+	// Forward ordinary records as wire data, including types dnsmessage
+	// does not decode. Reject reserved types, OPT, and QTYPE meta-queries
+	// (TKEY through ANY), including zone transfers.
+	const firstMetaQueryType = dnsmessage.Type(249)
+	if question.Type == 0 || question.Type == dnsmessage.TypeOPT ||
+		(question.Type >= firstMetaQueryType && question.Type <= dnsmessage.TypeALL) ||
+		question.Type == 65535 {
 		http.Error(w, "unsupported DNS question type", 400)
 		return
 	}
