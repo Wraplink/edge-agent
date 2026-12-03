@@ -7,6 +7,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -287,13 +288,14 @@ func (a *Agent) processSNILease(ctx context.Context, lease client.Lease) error {
 		return fmt.Errorf("SNI forwarding is not configured")
 	}
 	destinationIP := net.ParseIP(lease.DestinationIP)
-	if destinationIP == nil || destinationIP.To4() == nil {
+	if destinationIP == nil {
 		// Resolve through an independent upstream to avoid looping back through
 		// WrapLink DNS, which may return the edge agent's own address.
 		addresses, err := a.resolveLeaseOrigin(ctx, lease.Domain)
 		if err != nil {
 			return fmt.Errorf("resolve SNI destination for %s: %w", lease.Domain, err)
 		}
+		destinationIP = addresses[0]
 		for _, address := range addresses {
 			if ip := address.To4(); ip != nil {
 				destinationIP = ip
@@ -302,7 +304,7 @@ func (a *Agent) processSNILease(ctx context.Context, lease client.Lease) error {
 		}
 	}
 	if destinationIP == nil {
-		return fmt.Errorf("no IPv4 SNI destination for %s", lease.Domain)
+		return fmt.Errorf("no IP SNI destination for %s", lease.Domain)
 	}
 	if a.countActive(TypeSNI) >= a.sniCapacity {
 		return fmt.Errorf("SNI capacity exhausted")
@@ -319,11 +321,12 @@ func (a *Agent) processSNILease(ctx context.Context, lease client.Lease) error {
 	}
 
 	report := client.ReportRequest{
-		AgentID: a.id,
-		LeaseID: lease.ID,
-		Success: true,
-		Address: result.Address,
-		SNI:     result.SNI,
+		AgentID:     a.id,
+		LeaseID:     lease.ID,
+		Success:     true,
+		Address:     result.Address,
+		AddressIPv6: result.AddressIPv6,
+		SNI:         result.SNI,
 	}
 	if err := a.dnsClient.Report(ctx, report); err != nil {
 		a.sniForwarder.Remove(lease.Domain)
@@ -336,6 +339,7 @@ func (a *Agent) processSNILease(ctx context.Context, lease client.Lease) error {
 	activeLease := lease
 	activeLease.Address = result.Address
 	activeLease.SNI = result.SNI
+	activeLease.AddressIPv6 = result.AddressIPv6
 
 	a.mu.Lock()
 	a.active[lease.ID] = activeLease
@@ -510,7 +514,12 @@ func (a *Agent) replaceEntitlements(
 	// Reject ambiguous source-IP ownership before updating either authorizer.
 	// A failed validation also revokes previously installed grants.
 	seen := make(map[string]client.AccessGrant, len(grants))
-	for _, grant := range grants {
+	grants = append([]client.AccessGrant(nil), grants...)
+	for i, grant := range grants {
+		if ip := net.ParseIP(grant.ClientIP); ip != nil {
+			grant.ClientIP = ip.String()
+			grants[i] = grant
+		}
 		if previous, ok := seen[grant.ClientIP]; ok &&
 			(previous.EntitlementID != grant.EntitlementID || previous.SubscriptionID != grant.SubscriptionID) {
 			kernelErr := a.dataplane.ReplaceAccessGrants(ctx, true, nil)
@@ -714,13 +723,16 @@ func (a *Agent) resolveLeaseOrigin(ctx context.Context, domain string) ([]net.IP
 	if a.originDNSMode == "dns_control" {
 		origin, err := a.dnsClient.ResolveOriginIPv4(ctx, domain)
 		if err != nil {
-			return nil, err
+			origin, err = a.dnsClient.ResolveOriginIPv6(ctx, domain)
+			if err != nil {
+				return nil, err
+			}
 		}
 		ip := net.ParseIP(origin)
-		if ip == nil || ip.To4() == nil {
-			return nil, fmt.Errorf("DNS Control returned invalid IPv4 address")
+		if ip == nil {
+			return nil, fmt.Errorf("DNS Control returned invalid origin address")
 		}
-		return []net.IP{ip.To4()}, nil
+		return []net.IP{ip}, nil
 	}
 	return a.resolveSNI(ctx, domain)
 }
@@ -739,7 +751,7 @@ func (a *Agent) resolveSNI(ctx context.Context, domain string) ([]net.IP, error)
 				return (&net.Dialer{}).DialContext(ctx, network, upstream)
 			}}
 			lookupCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-			ips, err := resolver.LookupIP(lookupCtx, "ip4", domain)
+			ips, err := resolver.LookupIP(lookupCtx, "ip", strings.TrimSuffix(domain, ".")+".")
 			cancel()
 			if err == nil && len(ips) > 0 {
 				return ips, nil
@@ -750,7 +762,7 @@ func (a *Agent) resolveSNI(ctx context.Context, domain string) ([]net.IP, error)
 		}
 	}
 	if lastErr == nil {
-		lastErr = fmt.Errorf("no IPv4 records returned")
+		lastErr = fmt.Errorf("no address records returned")
 	}
 	return nil, lastErr
 }

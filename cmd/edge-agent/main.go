@@ -54,7 +54,7 @@ func main() {
 		SNIEnabled:       cfg.Edge.SNI.Enabled,
 		SNIListenAddress: cfg.Edge.SNI.ListenAddress,
 	})
-	sniAllocator := allocator.NewSNI(cfg.Edge.Addresses, cfg.Backend.RoutePublicIPs)
+	sniAllocator := allocator.NewSNI(sniListenerAddresses(cfg.Edge.SNI.ListenAddress, cfg.Edge.Addresses), cfg.Backend.RoutePublicIPs)
 	routeAllocator := allocator.NewRoute(cfg.Edge.Addresses)
 
 	dataplaneManager, err := dataplane.NewManager(cfg.Edge.LocalOutputDNAT)
@@ -62,6 +62,9 @@ func main() {
 		log.Fatalf("create dataplane manager: %v", err)
 	}
 
+	if err := dataplaneManager.EnableIPv6Routes(cfg.Backend.RoutePublicIPs); err != nil {
+		log.Fatalf("initialize IPv6 route dataplane: %v", err)
+	}
 	dataplaneManager.ConfigureRouteEgress(cfg.Edge.AutoRouteEgress, cfg.Edge.RouteEgress, cfg.Backend.RoutePublicIPs)
 
 	service := agent.New(
@@ -358,4 +361,21 @@ func startAccessDiagnostics(ctx context.Context, authorizer *sniproxy.Authorizer
 		}
 	}()
 	log.Printf("access diagnostics listening on %s", listener.Addr())
+}
+
+// Preserve wildcard listener behavior and avoid advertising the opposite
+// address family when the listener is bound to an IP literal.
+func sniListenerAddresses(listen string, addresses []string) []string {
+	host, _, _ := net.SplitHostPort(listen)
+	ip := net.ParseIP(host)
+	if ip == nil || (ip.To4() == nil && ip.IsUnspecified()) {
+		return addresses
+	}
+	var supported []string
+	for _, address := range addresses {
+		if (net.ParseIP(address).To4() == nil) == (ip.To4() == nil) {
+			supported = append(supported, address)
+		}
+	}
+	return supported
 }

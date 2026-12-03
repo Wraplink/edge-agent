@@ -98,10 +98,19 @@ func TestKernelRouteCounterSurvivesRuleRemoval(t *testing.T) {
 }
 
 func TestKernelRouteUsageReconcilesGrantOwnership(t *testing.T) {
+	testKernelRouteUsageReconcilesGrantOwnership(t, nftables.TableFamilyIPv4, "192.0.2.1", "198.51.100.1", "203.0.113.1")
+}
+
+func TestKernelRouteUsageReconcilesGrantOwnershipIPv6(t *testing.T) {
+	testKernelRouteUsageReconcilesGrantOwnership(t, nftables.TableFamilyIPv6, "2001:db8::1", "2001:db8::2", "2001:db8::3")
+}
+
+func testKernelRouteUsageReconcilesGrantOwnership(t *testing.T, family nftables.TableFamily, source, edge, origin string) {
+	t.Helper()
 	if os.Getenv("WRAPLINK_KERNEL_TEST") != "1" || os.Geteuid() != 0 {
 		t.Skip("requires CAP_NET_ADMIN in an isolated network namespace")
 	}
-	n, err := NewNFT()
+	n, err := newNFT(family, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,11 +122,11 @@ func TestKernelRouteUsageReconcilesGrantOwnership(t *testing.T) {
 	}()
 	ctx := context.Background()
 	n.usageEnabled = true
-	grant := client.AccessGrant{EntitlementID: "11111111-1111-4111-8111-111111111111", ClientIP: "192.0.2.1", ExpiresAt: time.Now().Add(time.Minute)}
+	grant := client.AccessGrant{EntitlementID: "11111111-1111-4111-8111-111111111111", ClientIP: source, ExpiresAt: time.Now().Add(time.Minute)}
 	if err := n.ReplaceAllowedSources(ctx, true, []client.AccessGrant{grant}); err != nil {
 		t.Fatal(err)
 	}
-	n.routes["test"] = &routeState{lease: client.Lease{Address: "198.51.100.1", DestinationIP: "203.0.113.1",
+	n.routes["test"] = &routeState{lease: client.Lease{Address: edge, DestinationIP: origin,
 		Protocol: "tcp_udp", DestinationPortStart: 443, DestinationPortEnd: 443}}
 	outbox, err := usage.OpenOutbox(t.TempDir())
 	if err != nil {

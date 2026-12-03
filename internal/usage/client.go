@@ -38,8 +38,8 @@ func (r Report) Validate() error {
 		}
 	}
 	ip := net.ParseIP(r.ClientIP)
-	if ip == nil || ip.To4() == nil {
-		return fmt.Errorf("client IP must be IPv4")
+	if ip == nil {
+		return fmt.Errorf("client IP must be a valid IP address")
 	}
 	if r.StartedAt.IsZero() || !r.EndedAt.After(r.StartedAt) {
 		return fmt.Errorf("invalid usage interval")

@@ -98,9 +98,10 @@ func (c Config) validateRouteEgress() error {
 			return fmt.Errorf("edge.route_egress address %q is not in backend.route_public_ips", address)
 		}
 		gateway, err := netip.ParseAddr(egress.Gateway)
-		if (egress.Gateway != "" && (err != nil || !gateway.Is4())) ||
+		routeIP, routeErr := netip.ParseAddr(address)
+		if (egress.Gateway != "" && (err != nil || gateway.Zone() != "" || routeErr != nil || gateway.Unmap().Is4() != routeIP.Unmap().Is4())) ||
 			(egress.Interface != "" && !routeInterfaceName.MatchString(egress.Interface)) {
-			return fmt.Errorf("invalid interface or IPv4 gateway for edge.route_egress address %s", address)
+			return fmt.Errorf("invalid interface or gateway family for edge.route_egress address %s", address)
 		}
 		for _, id := range []int{egress.Table, egress.RulePriority} {
 			if id != 0 && (id < 1000 || id > 32765 || (discovery && id >= 20000 && id <= 21999)) {
@@ -163,8 +164,31 @@ func Load(filename string) (Config, error) {
 	for i := range cfg.Edge.UpstreamDNS {
 		cfg.Edge.UpstreamDNS[i] = strings.TrimSpace(cfg.Edge.UpstreamDNS[i])
 	}
-	for i := range cfg.Edge.Addresses {
-		cfg.Edge.Addresses[i] = strings.TrimSpace(cfg.Edge.Addresses[i])
+	for i, address := range cfg.Edge.Addresses {
+		if ip := net.ParseIP(strings.TrimSpace(address)); ip != nil {
+			cfg.Edge.Addresses[i] = ip.String()
+		}
+	}
+	for i, address := range cfg.Backend.RoutePublicIPs {
+		if ip := net.ParseIP(strings.TrimSpace(address)); ip != nil {
+			cfg.Backend.RoutePublicIPs[i] = ip.String()
+		}
+	}
+	if len(cfg.Edge.RouteEgress) > 0 {
+		canonical := make(map[string]RouteEgressConfig, len(cfg.Edge.RouteEgress))
+		for address, mapping := range cfg.Edge.RouteEgress {
+			if ip := net.ParseIP(strings.TrimSpace(address)); ip != nil {
+				address = ip.String()
+			}
+			if _, duplicate := canonical[address]; duplicate {
+				return Config{}, fmt.Errorf("duplicate route egress mapping for %s", address)
+			}
+			if gateway := net.ParseIP(strings.TrimSpace(mapping.Gateway)); gateway != nil {
+				mapping.Gateway = gateway.String()
+			}
+			canonical[address] = mapping
+		}
+		cfg.Edge.RouteEgress = canonical
 	}
 
 	if err := cfg.Validate(); err != nil {
@@ -212,12 +236,12 @@ func (c Config) Validate() error {
 	}
 	for _, address := range c.Backend.RoutePublicIPs {
 		ip := net.ParseIP(strings.TrimSpace(address))
-		if ip == nil || ip.To4() == nil {
-			return fmt.Errorf("backend.route_public_ips must contain valid IPv4 addresses: %q", address)
+		if ip == nil {
+			return fmt.Errorf("backend.route_public_ips must contain valid IP addresses: %q", address)
 		}
 		found := false
 		for _, edgeAddress := range c.Edge.Addresses {
-			if edgeAddress == ip.To4().String() {
+			if ip.Equal(net.ParseIP(edgeAddress)) {
 				found = true
 				break
 			}
@@ -280,8 +304,8 @@ func (c Config) Validate() error {
 		return fmt.Errorf("edge.addresses must contain at least one address")
 	}
 	for i, address := range c.Edge.Addresses {
-		if address == "" {
-			return fmt.Errorf("edge.addresses[%d] cannot be empty", i)
+		if net.ParseIP(address) == nil {
+			return fmt.Errorf("edge.addresses[%d] must be an IP address", i)
 		}
 	}
 	return nil

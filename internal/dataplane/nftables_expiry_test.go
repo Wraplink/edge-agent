@@ -16,7 +16,7 @@ func TestEntitlementElements(t *testing.T) {
 		{ClientIP: "192.0.2.2", ExpiresAt: now.Add(-time.Second)},
 		{ClientIP: "192.0.2.3", ExpiresAt: now.Add(time.Minute)},
 	}
-	elements, err := entitlementElements(grants, now)
+	elements, err := entitlementElements(grants, now, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,8 +42,8 @@ func TestEntitlementElementsRejectsInvalidIP(t *testing.T) {
 	_, err := entitlementElements([]client.AccessGrant{{
 		ClientIP:  "not-an-ip",
 		ExpiresAt: time.Now().Add(time.Hour),
-	}}, time.Now())
+	}}, time.Now(), false)
 	if err == nil {
-		t.Fatal("expected invalid IPv4 error")
+		t.Fatal("expected invalid IP error")
 	}
 }

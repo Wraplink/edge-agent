@@ -3,7 +3,8 @@ package allocator
 import "context"
 
 type Result struct {
-	Address string
+	Address     string
+	AddressIPv6 string
 
 	SNI string
 

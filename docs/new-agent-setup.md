@@ -5,7 +5,7 @@ This procedure deploys **only** the edge-agent, not the central WrapLink platfor
 ## 1. Prerequisites
 
 - Debian 13, Docker Engine and Docker Compose plugin, Git, outbound HTTPS to central control APIs.
-- Dedicated IPv4 assigned to the host, and inbound TCP/443 forwarded to this host for SNI traffic.
+- Public IPv4 or IPv6 assigned to the host, and inbound TCP/443 forwarded to this host for SNI traffic.
 - Central Nginx HTTPS vhosts `https://api.wraplink.ir` and `https://dns-api.wraplink.ir` with valid certificates.
 - The edge host's **actual outbound IPv4** must be allowed by the central Nginx API allowlist. Determine it using `curl --noproxy '*' -4fsS https://api.ipify.org`.
 - Obtain the correct DNS Control agent token and Backend network control key **through a secure channel**. Never commit them.
@@ -72,7 +72,7 @@ NETWORK_CONTROL_KEY=<secret>
 
 `config.yml` references these values with `${VARIABLE}`; the Go config loader expands them at runtime. Compose `env_file` passes `.env.local` into the container. Missing variables cause configuration failure. Set `edge.addresses` only to IPs assigned to this host; do not duplicate addresses.
 
-Initially use `EDGE_ROUTE_CAPACITY=0` and `backend.route_public_ips: []`. Full Route requires dedicated public IPv4 addresses, corresponding route inventory in Backend, and reviewed nftables forwarding rules; do not enable it on a single SNI IP without planning.
+Initially use `EDGE_ROUTE_CAPACITY=0` and `backend.route_public_ips: []`. Full Route requires dedicated public IPv4 or IPv6 addresses, corresponding route inventory in Backend, and reviewed nftables forwarding rules; do not enable it on a single SNI IP without planning.
 
 ## 4. Start
 
@@ -135,7 +135,7 @@ When configured, the SNI agent reports active sessions and polls `https://api.wr
 
 This feature is disabled by default. SNI lease activation normally
 resolves upstream origin IPs using `edge.upstream_dns`. It can instead
-request the origin IPv4 from DNS Control, which may itself delegate the
+request the origin address from DNS Control, which may itself delegate the
 lookup to a designated Edge Agent.
 
 ### 1. Set up a dedicated origin resolver Edge Agent
@@ -194,7 +194,7 @@ edge:
 
 The default is `local`. This switch uses the agent's existing
 authenticated DNS Control API connection to request
-`POST /api/v1/dns/origin-ipv4`. DNS Control may delegate to its
+`POST /api/v1/dns/origin-ipv4` with an IPv6 fallback through `POST /api/v1/dns/origin-ipv6`. DNS Control may delegate to its
 statically configured origin agent, if enabled. The option affects
 SNI lease origin lookup; it does not change ordinary client DNS
 answers or automatically select an agent for each lease.
@@ -221,3 +221,11 @@ and an end-to-end test.
 **Secrets:** `DNS_ORIGIN_AGENT_TOKEN` is distinct from
 `DNS_CONTROL_AGENT_TOKEN`, `DNS_CONTROL_API_TOKEN`,
 `NETWORK_CONTROL_KEY`, and `WRAPLINK_SESSION_AGENT_TOKEN`.
+
+## Enable IPv6
+
+Upgrade the Edge Agents and DNS Control before enabling IPv6 entitlements or advertising IPv6 inventory. Apply Backend migration `000103_dual_stack_network` before using IPv6 saved addresses, approvals, or route assignments.
+
+List the host's reachable IPv4 and IPv6 addresses under `edge.addresses`. Use a dual-stack SNI listener such as `"[::]:443"` on Linux and permit inbound IPv6 TCP/443. Keep the SNI addresses separate from the dedicated addresses listed under `backend.route_public_ips`.
+
+For IPv6 Full Route, enable `net.ipv6.conf.all.forwarding=1` on the edge host and confirm that the host retains a working IPv6 default route. Configure IPv6 forwarding and source NAT in the host firewall or use automatic route egress on a host with an IPv6 Docker `DOCKER-USER` chain. The automatic setup uses `ip6tables` and an IPv6 gateway. If the gateway is ambiguous, set `edge.route_egress` for the assigned address. Verify the IPv6 lease and TCP and UDP traffic before using it with a console.

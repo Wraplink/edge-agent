@@ -114,9 +114,16 @@ func (a *Route) Allocate(
 		)
 	}
 
-	index := hash(key) % uint32(len(a.addresses))
-
-	address := a.addresses[index]
+	var matching []string
+	for _, address := range a.addresses {
+		if ip := net.ParseIP(address); ip != nil && (ip.To4() == nil) == (net.ParseIP(destinationIP).To4() == nil) {
+			matching = append(matching, ip.String())
+		}
+	}
+	if len(matching) == 0 {
+		return Result{}, fmt.Errorf("no edge address matches destination family")
+	}
+	address := matching[hash(key)%uint32(len(matching))]
 
 	result := Result{
 		Address:              address,
@@ -172,26 +179,29 @@ func routeKey(
 	)
 }
 
-// AllocateAssigned uses a control-plane selected edge IPv4 instead of hashing.
-// The address must belong to this agent's configured public IPv4 inventory.
+// AllocateAssigned uses a control-plane selected edge IP instead of hashing.
+// The address must belong to this agent's configured public IP inventory.
 func (a *Route) AllocateAssigned(
 	ctx context.Context, domain, destinationIP, protocol string,
 	start, end uint16, assignedIP string,
 ) (Result, error) {
 	assigned := net.ParseIP(strings.TrimSpace(assignedIP))
-	if assigned == nil || assigned.To4() == nil {
-		return Result{}, fmt.Errorf("invalid assigned edge IPv4 %q", assignedIP)
+	if assigned == nil {
+		return Result{}, fmt.Errorf("invalid assigned edge IP %q", assignedIP)
 	}
-	assignedIP = assigned.To4().String()
+	if (assigned.To4() == nil) != (net.ParseIP(destinationIP).To4() == nil) {
+		return Result{}, fmt.Errorf("edge and destination address families must match")
+	}
+	assignedIP = assigned.String()
 	allowed := false
 	for _, address := range a.addresses {
-		if address == assignedIP {
+		if assigned.Equal(net.ParseIP(address)) {
 			allowed = true
 			break
 		}
 	}
 	if !allowed {
-		return Result{}, fmt.Errorf("assigned edge IPv4 %s is not configured on this agent", assignedIP)
+		return Result{}, fmt.Errorf("assigned edge IP %s is not configured on this agent", assignedIP)
 	}
 	result, err := a.Allocate(ctx, domain, destinationIP, protocol, start, end)
 	if err != nil {

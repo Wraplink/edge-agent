@@ -24,8 +24,24 @@ valid_ipv4() {
     done
 }
 
-if ! valid_ipv4 "$address"; then
-    echo "Invalid Full Route IPv4 address: $address" >&2
+valid_ipv6() {
+    [[ $1 =~ ^[0-9a-fA-F:]+$ && $1 == *:* ]]
+}
+
+ip_family=-4
+nft_family=ip
+entitled_set=entitled_v4
+iptables_base=iptables
+valid_ip=valid_ipv4
+if [[ $address == *:* ]]; then
+    ip_family=-6
+    nft_family=ip6
+    entitled_set=entitled_v6
+    iptables_base=ip6tables
+    valid_ip=valid_ipv6
+fi
+if ! "$valid_ip" "$address"; then
+    echo "Invalid Full Route address: $address" >&2
     exit 2
 fi
 
@@ -36,7 +52,7 @@ flock -x -w 5 9
 
 if [[ $action == apply ]]; then
     if [[ -z $device ]]; then
-        device=$(ip -o -4 addr show | awk -v ip="$address" '
+        device=$(ip -o "$ip_family" addr show | awk -v ip="$address" '
             { split($4, addr, "/"); if (addr[1] == ip) print $2 }
         ' | sort -u)
         if [[ ! $device =~ ^[a-zA-Z0-9_.-]{1,15}$ ]]; then
@@ -45,11 +61,11 @@ if [[ $action == apply ]]; then
         fi
     fi
     if [[ -z $gateway ]]; then
-        gateway=$(ip -o -4 route show table all default dev "$device" | awk '
+        gateway=$(ip -o "$ip_family" route show table all default dev "$device" | awk '
             $1 == "default" && $2 == "via" { print $3 }
         ' | sort -u)
-        if ! valid_ipv4 "$gateway"; then
-            echo "Cannot uniquely discover an IPv4 gateway on $device for $address; set edge.route_egress gateway" >&2
+        if ! "$valid_ip" "$gateway"; then
+            echo "Cannot uniquely discover a gateway on $device for $address; set edge.route_egress gateway" >&2
             exit 1
         fi
     fi
@@ -65,12 +81,12 @@ done
 if [[ $action == apply && ( -z $table || -z $priority ) ]]; then
     # Prefer the chain already installed for this IP even if a slot that was
     # occupied at the time has since become free.
-    chains=$(nft list table ip wraplink)
-    previous_table=$(awk -v ip="$address" '
+    chains=$(nft list table $nft_family wraplink)
+    previous_table=$(awk -v ip="$address" -v family="$nft_family" '
         $1 == "chain" { chain=($2 ~ /^egress_[0-9]+$/ ? substr($2,8) : "") }
-        index($0, "ct original ip daddr " ip " ") && chain { print chain; exit }
+        index($0, "ct original " family " daddr " ip " ") && chain { print chain; exit }
     ' <<< "$chains")
-    rules=$(ip -4 rule show)
+    rules=$(ip "$ip_family" rule show)
     if [[ -n $previous_table && ( -z $table || $table == "$previous_table" ) ]]; then
         table=${table:-$previous_table}
         printf -v previous_mark '0x%08x' "$(( (0x8000 | previous_table) << 16 ))"
@@ -85,7 +101,7 @@ if [[ $action == apply && ( -z $table || -z $priority ) ]]; then
         read -r checksum _ < <(printf '%s' "$address" | cksum)
         for ((offset=0; offset<2000; offset++)); do
             candidate=$(( 20000 + (checksum + offset) % 2000 ))
-            if [[ -z $table ]] && { [[ -n $(ip -4 route show table "$candidate" 2>/dev/null || true) ]] ||
+            if [[ -z $table ]] && { [[ -n $(ip "$ip_family" route show table "$candidate" 2>/dev/null || true) ]] ||
                 grep -Eq "[[:space:]]lookup $candidate([[:space:]]|$)" <<< "$rules" ||
                 grep -Eq "[[:space:]]chain egress_$candidate([[:space:]]|$)" <<< "$chains"; }; then
                 continue
@@ -100,7 +116,7 @@ if [[ $action == apply && ( -z $table || -z $priority ) ]]; then
     fi
 fi
 
-if ! valid_ipv4 "$gateway" ||
+if ! "$valid_ip" "$gateway" ||
     [[ ! $device =~ ^[a-zA-Z0-9_.-]{1,15}$ || -z $table || -z $priority ]]; then
     echo "Missing Full Route interface, gateway, table or rule priority for $address" >&2
     exit 2
@@ -116,13 +132,17 @@ snat=(-o "$device" -m mark --mark "$mark/$mask" "${flow[@]}" --ctdir ORIGINAL   
 lookup=(pref "$priority" fwmark "$mark/$mask" lookup "$table")
 route=(table "$table" default via "$gateway" dev "$device" onlink)
 
+normalize_route_output() {
+    normalize_ip_output | sed -E 's/ metric [0-9]+//; s/ pref (low|medium|high)$//'
+}
+
 normalize_ip_output() {
     sed -E 's/[[:blank:]]+$//; s/[[:blank:]]+/ /g'
 }
 
 # Use the iptables backend that owns Docker's forwarding chain.
 iptables_command=
-for candidate in iptables iptables-nft iptables-legacy; do
+for candidate in "$iptables_base" "$iptables_base-nft" "$iptables_base-legacy"; do
     if "$candidate" -w 5 -S DOCKER-USER >/dev/null 2>&1; then
         iptables_command=$candidate
         break
@@ -133,8 +153,8 @@ if [[ -z $iptables_command ]]; then
     exit 1
 fi
 
-existing_chain=$(nft list chain ip wraplink "$chain" 2>/dev/null || true)
-if [[ -n $existing_chain && $existing_chain != *"ct original ip daddr $address "* ]]; then
+existing_chain=$(nft list chain $nft_family wraplink "$chain" 2>/dev/null || true)
+if [[ -n $existing_chain && $existing_chain != *"ct original $nft_family daddr $address "* ]]; then
     echo "Full Route chain $chain is already in use for another address" >&2
     exit 1
 fi
@@ -142,8 +162,8 @@ fi
 if [[ $action == remove ]]; then
     if [[ -n $existing_chain ]]; then
         nft -f - <<RULES
-flush chain ip wraplink $chain
-delete chain ip wraplink $chain
+flush chain $nft_family wraplink $chain
+delete chain $nft_family wraplink $chain
 RULES
     fi
     if "$iptables_command" -w 5 -t nat -C POSTROUTING "${snat[@]}" 2>/dev/null; then
@@ -152,16 +172,16 @@ RULES
     if "$iptables_command" -w 5 -C DOCKER-USER "${forward[@]}" 2>/dev/null; then
         "$iptables_command" -w 5 -D DOCKER-USER "${forward[@]}"
     fi
-    if ip -4 rule show pref "$priority" | grep -Fq "fwmark $mark/$mask lookup $table"; then
-        ip -4 rule del "${lookup[@]}"
+    if ip "$ip_family" rule show pref "$priority" | grep -Fq "fwmark $mark/$mask lookup $table"; then
+        ip "$ip_family" rule del "${lookup[@]}"
     fi
-    if ip -4 route show table "$table" 2>/dev/null | normalize_ip_output | grep -Fxq "default via $gateway dev $device onlink"; then
-        ip -4 route del "${route[@]}"
+    if ip "$ip_family" route show table "$table" 2>/dev/null | normalize_route_output | grep -Fxq "default via $gateway dev $device onlink"; then
+        ip "$ip_family" route del "${route[@]}"
     fi
     exit 0
 fi
 
-if ! ip -o -4 addr show dev "$device" | awk -v ip="$address" '
+if ! ip -o "$ip_family" addr show dev "$device" | awk -v ip="$address" '
     { split($4, addr, "/"); if (addr[1] == ip) found=1 }
     END { exit !found }
 '; then
@@ -169,9 +189,9 @@ if ! ip -o -4 addr show dev "$device" | awk -v ip="$address" '
     exit 1
 fi
 
-nft list set ip wraplink entitled_v4 >/dev/null
-existing_route=$({ ip -4 route show table "$table" 2>/dev/null || true; } | normalize_ip_output)
-existing_rule=$(ip -4 rule show pref "$priority" | normalize_ip_output)
+nft list set $nft_family wraplink "$entitled_set" >/dev/null
+existing_route=$({ ip "$ip_family" route show table "$table" 2>/dev/null || true; } | normalize_route_output)
+existing_rule=$(ip "$ip_family" rule show pref "$priority" | normalize_ip_output)
 if [[ -n $existing_route && $existing_route != "default via $gateway dev $device onlink" ]]; then
     echo "Routing table $table is already in use" >&2
     exit 1
@@ -186,18 +206,18 @@ route_added=false rule_added=false forward_added=false snat_added=false
 rollback() {
     if $snat_added; then "$iptables_command" -w 5 -t nat -D POSTROUTING "${snat[@]}" || true; fi
     if $forward_added; then "$iptables_command" -w 5 -D DOCKER-USER "${forward[@]}" || true; fi
-    if $rule_added; then ip -4 rule del "${lookup[@]}" || true; fi
-    if $route_added; then ip -4 route del "${route[@]}" || true; fi
+    if $rule_added; then ip "$ip_family" rule del "${lookup[@]}" || true; fi
+    if $route_added; then ip "$ip_family" route del "${route[@]}" || true; fi
 }
 trap rollback EXIT
 trap 'exit 143' TERM
 
 if [[ -z $existing_route ]]; then
-    ip -4 route add "${route[@]}"
+    ip "$ip_family" route add "${route[@]}"
     route_added=true
 fi
 if [[ -z $existing_rule ]]; then
-    ip -4 rule add "${lookup[@]}"
+    ip "$ip_family" rule add "${lookup[@]}"
     rule_added=true
 fi
 if ! "$iptables_command" -w 5 -C DOCKER-USER "${forward[@]}" 2>/dev/null; then
@@ -212,13 +232,13 @@ fi
 # Run after DNAT and before route lookup. Check the original client against
 # the live entitlement set on every packet, including the reply direction.
 if [[ -n $existing_chain ]]; then
-    setup="flush chain ip wraplink $chain"
+    setup="flush chain $nft_family wraplink $chain"
 else
-    setup="add chain ip wraplink $chain { type filter hook prerouting priority -90; policy accept; }"
+    setup="add chain $nft_family wraplink $chain { type filter hook prerouting priority -90; policy accept; }"
 fi
 nft -f - <<RULES
 $setup
-add rule ip wraplink $chain iifname "$device" meta l4proto { tcp, udp } ct status dnat ct original ip daddr $address ct original ip saddr @entitled_v4 meta mark set meta mark & 0x0000ffff | $mark
+add rule $nft_family wraplink $chain iifname "$device" meta l4proto { tcp, udp } ct status dnat ct original $nft_family daddr $address ct original $nft_family saddr @$entitled_set meta mark set meta mark & 0x0000ffff | $mark
 RULES
 
 trap - EXIT

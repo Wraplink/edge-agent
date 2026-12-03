@@ -24,10 +24,10 @@ func (a *Authorizer) Replace(enforced bool, grants []client.AccessGrant) error {
 	next := make(map[string]time.Time, len(grants))
 	for _, grant := range grants {
 		ip := net.ParseIP(grant.ClientIP)
-		if ip == nil || ip.To4() == nil {
-			return fmt.Errorf("invalid client IPv4 %q", grant.ClientIP)
+		if ip == nil {
+			return fmt.Errorf("invalid client IP %q", grant.ClientIP)
 		}
-		key := ip.To4().String()
+		key := ip.String()
 		if expiry, ok := next[key]; !ok || grant.ExpiresAt.After(expiry) {
 			next[key] = grant.ExpiresAt
 		}
@@ -42,7 +42,7 @@ func (a *Authorizer) Replace(enforced bool, grants []client.AccessGrant) error {
 
 func (a *Authorizer) Allowed(ip string) bool {
 	parsed := net.ParseIP(strings.TrimSpace(ip))
-	if parsed == nil || parsed.To4() == nil {
+	if parsed == nil {
 		return false
 	}
 	a.mu.RLock()
@@ -50,7 +50,7 @@ func (a *Authorizer) Allowed(ip string) bool {
 	if !a.enforced {
 		return false
 	}
-	expiry, ok := a.grants[parsed.To4().String()]
+	expiry, ok := a.grants[parsed.String()]
 	return ok && time.Now().Before(expiry)
 }
 

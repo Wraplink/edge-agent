@@ -4,10 +4,14 @@ package dataplane
 
 import (
 	"context"
+	"errors"
 	"net"
 	"os"
+	"syscall"
 	"testing"
 	"time"
+
+	"github.com/google/nftables"
 
 	"github.com/wraplink/edge-agent/internal/client"
 )
@@ -15,6 +19,15 @@ import (
 // Run only through scripts/test-kernel-entitlements.sh in an isolated netns.
 // A connected UDP socket keeps its 5-tuple across the authorization change.
 func TestKernelEstablishedUDPRevocation(t *testing.T) {
+	testKernelEstablishedUDPRevocation(t, nftables.TableFamilyIPv4, "udp4", "127.0.0.2", "127.0.0.3", "127.0.0.1")
+}
+
+func TestKernelEstablishedUDPRevocationIPv6(t *testing.T) {
+	testKernelEstablishedUDPRevocation(t, nftables.TableFamilyIPv6, "udp6", "fd42::2", "fd42::3", "::1")
+}
+
+func testKernelEstablishedUDPRevocation(t *testing.T, family nftables.TableFamily, network, source, edge, origin string) {
+	t.Helper()
 	if os.Getenv("WRAPLINK_KERNEL_TEST") != "1" {
 		t.Skip("requires isolated network namespace")
 	}
@@ -22,34 +35,33 @@ func TestKernelEstablishedUDPRevocation(t *testing.T) {
 		t.Skip("requires root or CAP_NET_ADMIN")
 	}
 	ctx := context.Background()
-	n, err := NewNFT(true)
+	n, err := newNFT(family, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	const source = "127.0.0.2"
 	if err := n.ReplaceAllowedSources(ctx, true, []client.AccessGrant{{
 		ClientIP: source, ExpiresAt: time.Now().Add(time.Minute),
 	}}); err != nil {
 		t.Fatal(err)
 	}
 	lease := client.Lease{
-		ID: "kernel-udp-revocation", Address: "127.0.0.3",
-		DestinationIP: "127.0.0.1", Protocol: "udp",
+		ID: "kernel-udp-revocation", Address: edge,
+		DestinationIP: origin, Protocol: "udp",
 	}
 	if err := n.AddRoute(ctx, lease); err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = n.RemoveRoute(ctx, lease) }()
 
-	listener, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 0})
+	listener, err := net.ListenUDP(network, &net.UDPAddr{IP: net.ParseIP(origin), Port: 0})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer listener.Close()
 	port := listener.LocalAddr().(*net.UDPAddr).Port
-	sender, err := net.DialUDP("udp4",
+	sender, err := net.DialUDP(network,
 		&net.UDPAddr{IP: net.ParseIP(source)},
-		&net.UDPAddr{IP: net.ParseIP("127.0.0.3"), Port: port})
+		&net.UDPAddr{IP: net.ParseIP(edge), Port: port})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,6 +70,9 @@ func TestKernelEstablishedUDPRevocation(t *testing.T) {
 	sendAndExpect := func(payload string, allowed bool) {
 		t.Helper()
 		if _, err := sender.Write([]byte(payload)); err != nil {
+			if !allowed && errors.Is(err, syscall.EPERM) {
+				return
+			}
 			t.Fatalf("send UDP packet: %v", err)
 		}
 		if err := listener.SetReadDeadline(time.Now().Add(500 * time.Millisecond)); err != nil {

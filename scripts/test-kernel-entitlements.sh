@@ -11,7 +11,9 @@ cd "$(dirname "$0")/.."
 exec unshare --net --mount --fork -- bash -c '
   set -euo pipefail
   ip link set lo up
+  ip -6 addr add fd42::2/128 dev lo
+  ip -6 addr add fd42::3/128 dev lo
   sysctl -q -w net.ipv4.ip_forward=1
   export WRAPLINK_KERNEL_TEST=1
-  go test -count=1 -run "^TestKernel(EntitlementExpiresWithoutRefresh|RestartRevokesStaleEntitlements|EstablishedUDPRevocation|EstablishedTCPRevocation|PreroutingUDPRevocation|PreroutingEstablishedUDPRevocation|PreroutingEstablishedTCPRevocation|RouteCounterSurvivesRuleRemoval|RouteUsageReconcilesGrantOwnership|RouteUsageCountsOnlyForwardedDNAT)$" -v ./internal/dataplane
+  go test -count=1 -run "^TestKernel(EntitlementExpiresWithoutRefresh|RestartRevokesStaleEntitlements|EstablishedUDPRevocation|EstablishedUDPRevocationIPv6|EstablishedTCPRevocation|EstablishedTCPRevocationIPv6|PreroutingUDPRevocation|PreroutingEstablishedUDPRevocation|PreroutingEstablishedTCPRevocation|RouteCounterSurvivesRuleRemoval|RouteUsageReconcilesGrantOwnership|RouteUsageReconcilesGrantOwnershipIPv6|RouteUsageCountsOnlyForwardedDNAT)$" -v ./internal/dataplane
 '

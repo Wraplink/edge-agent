@@ -2,9 +2,13 @@ package dataplane
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net"
 	"reflect"
 	"sync"
+
+	"github.com/google/nftables"
 
 	"github.com/wraplink/edge-agent/internal/client"
 	"github.com/wraplink/edge-agent/internal/usage"
@@ -14,6 +18,7 @@ type Manager struct {
 	mu sync.Mutex
 
 	nft           *NFT
+	nftIPv6       *NFT
 	prepareEgress func(context.Context, string) error
 
 	active map[string]client.Lease
@@ -43,10 +48,24 @@ func (m *Manager) ReplaceAccessGrants(
 		return fmt.Errorf("nft dataplane is not configured")
 	}
 
-	if err := m.nft.ReplaceAllowedSources(ctx, enforced, grants); err != nil {
-		return fmt.Errorf("replace nft access grants: %w", err)
+	var v4, v6 []client.AccessGrant
+	for _, grant := range grants {
+		ip := net.ParseIP(grant.ClientIP)
+		if ip == nil {
+			return fmt.Errorf("invalid access grant IP %q", grant.ClientIP)
+		}
+		grant.ClientIP = ip.String()
+		if ip.To4() != nil {
+			v4 = append(v4, grant)
+		} else {
+			v6 = append(v6, grant)
+		}
 	}
-	return nil
+	v4Err := m.nft.ReplaceAllowedSources(ctx, enforced, v4)
+	if m.nftIPv6 == nil {
+		return v4Err
+	}
+	return errors.Join(v4Err, m.nftIPv6.ReplaceAllowedSources(ctx, enforced, v6))
 }
 
 func (m *Manager) Apply(
@@ -100,12 +119,21 @@ func (m *Manager) Apply(
 		return nil
 	}
 
+	if err := validateLease(lease); err != nil {
+		return err
+	}
+	if previous, exists := m.active[lease.ID]; exists && m.routeNFT(previous.Address) != m.routeNFT(lease.Address) {
+		if err := m.routeNFT(previous.Address).RemoveRoute(ctx, previous); err != nil {
+			return err
+		}
+		delete(m.active, lease.ID)
+	}
 	if m.prepareEgress != nil {
 		if err := m.prepareEgress(ctx, lease.Address); err != nil {
 			return fmt.Errorf("prepare Full Route egress for %s: %w", lease.Address, err)
 		}
 	}
-	if err := m.nft.AddRoute(ctx, lease); err != nil {
+	if err := m.routeNFT(lease.Address).AddRoute(ctx, lease); err != nil {
 		return fmt.Errorf("add nft route %s: %w", lease.ID, err)
 	}
 
@@ -132,7 +160,7 @@ func (m *Manager) Remove(
 		return nil
 	}
 
-	if err := m.nft.RemoveRoute(ctx, lease); err != nil {
+	if err := m.routeNFT(lease.Address).RemoveRoute(ctx, lease); err != nil {
 		return fmt.Errorf("remove nft route %s: %w", leaseID, err)
 	}
 
@@ -142,8 +170,35 @@ func (m *Manager) Remove(
 
 func (m *Manager) EnableRouteUsage() {
 	m.nft.usageEnabled = true
+	if m.nftIPv6 != nil {
+		m.nftIPv6.usageEnabled = true
+	}
 }
 
 func (m *Manager) SampleRouteUsage(ctx context.Context, outbox *usage.Outbox, agentID string) error {
-	return m.nft.SampleRouteUsage(ctx, outbox, agentID)
+	if m.nftIPv6 == nil {
+		return m.nft.SampleRouteUsage(ctx, outbox, agentID)
+	}
+	return sampleRouteUsage(ctx, outbox, agentID, m.nft, m.nftIPv6)
+}
+
+func (m *Manager) EnableIPv6Routes(addresses []string) error {
+	for _, address := range addresses {
+		if ip := net.ParseIP(address); ip != nil && ip.To4() == nil {
+			nft, err := newNFT(nftables.TableFamilyIPv6, m.nft.localOutputEnabled)
+			if err != nil {
+				return err
+			}
+			m.nftIPv6 = nft
+			break
+		}
+	}
+	return nil
+}
+
+func (m *Manager) routeNFT(address string) *NFT {
+	if m.nftIPv6 != nil && net.ParseIP(address).To4() == nil {
+		return m.nftIPv6
+	}
+	return m.nft
 }

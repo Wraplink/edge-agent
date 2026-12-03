@@ -55,11 +55,18 @@ type routeState struct {
 }
 
 func NewNFT(localOutput ...bool) (*NFT, error) {
-	enabled := len(localOutput) > 0 && localOutput[0]
+	return newNFT(nftables.TableFamilyIPv4, len(localOutput) > 0 && localOutput[0])
+}
+
+func newNFT(family nftables.TableFamily, enabled bool) (*NFT, error) {
+	setName, keyType := entitledSetName, nftables.TypeIPAddr
+	if family == nftables.TableFamilyIPv6 {
+		setName, keyType = "entitled_v6", nftables.TypeIP6Addr
+	}
 	conn := &nftables.Conn{}
 
 	table := conn.AddTable(&nftables.Table{
-		Family: nftables.TableFamilyIPv4,
+		Family: family,
 		Name:   tableName,
 	})
 
@@ -100,12 +107,12 @@ func NewNFT(localOutput ...bool) (*NFT, error) {
 	})
 	entitledSet := &nftables.Set{
 		Table:      table,
-		Name:       entitledSetName,
-		KeyType:    nftables.TypeIPAddr,
+		Name:       setName,
+		KeyType:    keyType,
 		HasTimeout: true,
 	}
 	if err := conn.AddSet(entitledSet, nil); err != nil {
-		return nil, fmt.Errorf("create entitled IPv4 set: %w", err)
+		return nil, fmt.Errorf("create entitled IP set: %w", err)
 	}
 
 	if err := conn.Flush(); err != nil {
@@ -188,7 +195,7 @@ func (n *NFT) ReplaceAllowedSources(
 		return err
 	}
 
-	elements, err := entitlementElements(grants, time.Now().UTC())
+	elements, err := entitlementElements(grants, time.Now().UTC(), n.table.Family == nftables.TableFamilyIPv6)
 	if err != nil {
 		return err
 	}
@@ -208,11 +215,11 @@ func (n *NFT) ReplaceAllowedSources(
 	n.conn.FlushSet(n.entitledSet)
 	if len(elements) > 0 {
 		if err := n.conn.SetAddElements(n.entitledSet, elements); err != nil {
-			return fmt.Errorf("buffer entitled IPv4 elements: %w", err)
+			return fmt.Errorf("buffer entitled IP elements: %w", err)
 		}
 	}
 	if err := n.conn.Flush(); err != nil {
-		return fmt.Errorf("replace entitled IPv4 set: %w", err)
+		return fmt.Errorf("replace entitled IP set: %w", err)
 	}
 
 	n.accessConfigured = true
@@ -224,18 +231,18 @@ func (n *NFT) ReplaceAllowedSources(
 	return nil
 }
 
-// entitlementElements calculates kernel-enforced expiration for each unique IPv4 source.
-func entitlementElements(grants []client.AccessGrant, now time.Time) ([]nftables.SetElement, error) {
+// entitlementElements calculates kernel-enforced expiration by address family.
+func entitlementElements(grants []client.AccessGrant, now time.Time, ipv6 bool) ([]nftables.SetElement, error) {
 	latest := make(map[string]time.Time, len(grants))
 	for _, grant := range grants {
 		parsed := net.ParseIP(grant.ClientIP)
-		if parsed == nil || parsed.To4() == nil {
-			return nil, fmt.Errorf("invalid entitled client IPv4 %q", grant.ClientIP)
+		if parsed == nil || (parsed.To4() == nil) != ipv6 {
+			return nil, fmt.Errorf("invalid entitled address for table family %q", grant.ClientIP)
 		}
 		if !grant.ExpiresAt.After(now) {
 			continue
 		}
-		key := parsed.To4().String()
+		key := parsed.String()
 		if grant.ExpiresAt.After(latest[key]) {
 			latest[key] = grant.ExpiresAt
 		}
@@ -243,7 +250,7 @@ func entitlementElements(grants []client.AccessGrant, now time.Time) ([]nftables
 	elements := make([]nftables.SetElement, 0, len(latest))
 	for address, expiry := range latest {
 		elements = append(elements, nftables.SetElement{
-			Key:     net.ParseIP(address).To4(),
+			Key:     addressBytes(net.ParseIP(address)),
 			Timeout: expiry.Sub(now),
 		})
 	}
@@ -261,6 +268,13 @@ func (n *NFT) AddRoute(
 
 	if err := validateLease(lease); err != nil {
 		return err
+	}
+
+	edgeIP := addressBytes(net.ParseIP(lease.Address))
+	destinationIP := addressBytes(net.ParseIP(lease.DestinationIP))
+	srcOffset, dstOffset, addrLen := addressLayout(edgeIP)
+	if (addrLen == 16) != (n.table.Family == nftables.TableFamilyIPv6) {
+		return fmt.Errorf("route address does not match nftables table family")
 	}
 
 	n.mu.Lock()
@@ -287,16 +301,6 @@ func (n *NFT) AddRoute(
 		delete(n.routes, lease.ID)
 	}
 
-	edgeIP := net.ParseIP(lease.Address).To4()
-	destinationIP := net.ParseIP(lease.DestinationIP).To4()
-
-	if edgeIP == nil {
-		return fmt.Errorf("invalid edge IPv4 address %q", lease.Address)
-	}
-	if destinationIP == nil {
-		return fmt.Errorf("invalid destination IPv4 address %q", lease.DestinationIP)
-	}
-
 	protocols := []string{lease.Protocol}
 	if lease.Protocol == "tcp_udp" {
 		protocols = []string{"tcp", "udp"}
@@ -312,12 +316,11 @@ func (n *NFT) AddRoute(
 		exprs := make([]expr.Any, 0, 16)
 		if n.accessEnforced {
 			exprs = append(exprs,
-				// IPv4 source address is at offset 12 in the network header.
 				&expr.Payload{
 					DestRegister: 1,
 					Base:         expr.PayloadBaseNetworkHeader,
-					Offset:       12,
-					Len:          4,
+					Offset:       srcOffset,
+					Len:          addrLen,
 				},
 				&expr.Lookup{
 					SourceRegister: 1,
@@ -331,8 +334,8 @@ func (n *NFT) AddRoute(
 			&expr.Payload{
 				DestRegister: 1,
 				Base:         expr.PayloadBaseNetworkHeader,
-				Offset:       16,
-				Len:          4,
+				Offset:       dstOffset,
+				Len:          addrLen,
 			},
 			&expr.Cmp{
 				Op:       expr.CmpOpEq,
@@ -389,7 +392,7 @@ func (n *NFT) AddRoute(
 
 		nat := &expr.NAT{
 			Type:       expr.NATTypeDestNAT,
-			Family:     uint32(nftables.TableFamilyIPv4),
+			Family:     uint32(n.table.Family),
 			RegAddrMin: 1,
 		}
 
@@ -530,15 +533,16 @@ func (n *NFT) RemoveRoute(
 // unauthorized source is dropped even when no DNAT rule matches. Both local
 // OUTPUT and remote PREROUTING paths are protected.
 func (n *NFT) makeGuardRules(leaseID string, address net.IP) []*nftables.Rule {
+	srcOffset, dstOffset, addrLen := addressLayout(address)
 	makeRule := func(chain *nftables.Chain) *nftables.Rule {
 		return &nftables.Rule{
 			Table:    n.table,
 			Chain:    chain,
 			UserData: []byte("wraplink:guard:" + leaseID),
 			Exprs: []expr.Any{
-				&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: 16, Len: 4},
-				&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: address.To4()},
-				&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: 12, Len: 4},
+				&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: dstOffset, Len: addrLen},
+				&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: addressBytes(address)},
+				&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: srcOffset, Len: addrLen},
 				&expr.Lookup{SourceRegister: 1, SetName: n.entitledSet.Name, SetID: n.entitledSet.ID, Invert: true},
 				&expr.Verdict{Kind: expr.VerdictDrop},
 			},
@@ -640,20 +644,21 @@ func (n *NFT) removeStaleAddressRules(address net.IP) error {
 	return nil
 }
 
-// isRouteDNATForAddress matches the IPv4 destination comparison followed
+// isRouteDNATForAddress matches the IP destination comparison followed
 // by a destination NAT action, without relying on the changing origin IP.
 func isRouteDNATForAddress(rule *nftables.Rule, address net.IP) bool {
-	if rule == nil || address.To4() == nil {
+	_, dstOffset, addrLen := addressLayout(address)
+	if rule == nil || address == nil {
 		return false
 	}
 	matchedAddress, matchedNAT := false, false
 	for i, expression := range rule.Exprs {
 		if payload, ok := expression.(*expr.Payload); ok &&
 			payload.Base == expr.PayloadBaseNetworkHeader &&
-			payload.Offset == 16 && payload.Len == 4 && i+1 < len(rule.Exprs) {
+			payload.Offset == dstOffset && payload.Len == addrLen && i+1 < len(rule.Exprs) {
 			if comparison, ok := rule.Exprs[i+1].(*expr.Cmp); ok &&
 				comparison.Op == expr.CmpOpEq &&
-				bytes.Equal(comparison.Data, address.To4()) {
+				bytes.Equal(comparison.Data, addressBytes(address)) {
 				matchedAddress = true
 			}
 		}
@@ -787,16 +792,19 @@ func validateLease(lease client.Lease) error {
 		return fmt.Errorf("destination ip is required")
 	}
 
-	edgeIP := net.ParseIP(lease.Address).To4()
+	edgeIP := addressBytes(net.ParseIP(lease.Address))
 	if edgeIP == nil {
-		return fmt.Errorf("invalid edge IPv4 address %q", lease.Address)
+		return fmt.Errorf("invalid edge IP address %q", lease.Address)
 	}
 
-	destinationIP := net.ParseIP(lease.DestinationIP).To4()
+	destinationIP := addressBytes(net.ParseIP(lease.DestinationIP))
 	if destinationIP == nil {
-		return fmt.Errorf("invalid destination IPv4 address %q", lease.DestinationIP)
+		return fmt.Errorf("invalid destination IP address %q", lease.DestinationIP)
 	}
 
+	if len(edgeIP) != len(destinationIP) {
+		return fmt.Errorf("edge and destination address families must match")
+	}
 	if lease.Protocol == "" {
 		return fmt.Errorf("protocol is required")
 	}
@@ -838,4 +846,18 @@ func destinationPortRange(lease client.Lease) (uint16, uint16) {
 		return 0, 0
 	}
 	return start, end
+}
+
+func addressBytes(ip net.IP) net.IP {
+	if v4 := ip.To4(); v4 != nil {
+		return v4
+	}
+	return ip.To16()
+}
+
+func addressLayout(ip net.IP) (source, destination, length uint32) {
+	if ip.To4() != nil {
+		return 12, 16, 4
+	}
+	return 8, 24, 16
 }
