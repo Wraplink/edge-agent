@@ -18,6 +18,9 @@ type Client struct {
 }
 
 func (c Client) Register(ctx context.Context, agentID string, addresses []string) error {
+	if addresses == nil {
+		addresses = []string{}
+	}
 	body, err := json.Marshal(struct {
 		AgentID   string   `json:"agentId"`
 		PublicIPs []string `json:"publicIps"`

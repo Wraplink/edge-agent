@@ -46,10 +46,11 @@ type Agent struct {
 	sniCapacity   int
 	routeCapacity int
 
-	dnsClient      *client.Client
-	routeInventory *inventory.Client
-	backendHealth  *inventory.AgentHealthClient
-	routePublicIPs []string
+	dnsClient               *client.Client
+	routeInventory          *inventory.Client
+	routeInventoryWithdrawn bool
+	backendHealth           *inventory.AgentHealthClient
+	routePublicIPs          []string
 
 	sniAllocator        allocator.SNIAllocator
 	routeAllocator      allocator.RouteAllocator
@@ -101,13 +102,18 @@ func (a *Agent) SetRouteInventory(c inventory.Client, addresses []string) {
 }
 
 func (a *Agent) syncRouteInventory(ctx context.Context) {
-	if a.routeInventory == nil {
+	if a.routeInventory == nil || a.routeInventoryWithdrawn {
 		return
 	}
-	if err := a.routeInventory.Register(ctx, a.id, a.routePublicIPs); err != nil {
+	addresses := a.routePublicIPs
+	if a.routeCapacity == 0 {
+		addresses = nil
+	}
+	if err := a.routeInventory.Register(ctx, a.id, addresses); err != nil {
 		log.Printf("agent: backend route inventory registration failed: %v", err)
 	} else {
-		log.Printf("agent: backend route inventory registered agent=%s addresses=%d", a.id, len(a.routePublicIPs))
+		a.routeInventoryWithdrawn = a.routeCapacity == 0
+		log.Printf("agent: backend route inventory registered agent=%s addresses=%d", a.id, len(addresses))
 	}
 }
 
