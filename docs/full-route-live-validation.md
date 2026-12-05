@@ -118,3 +118,7 @@ separately with an application request that expects a response.
 ## IPv6 validation
 
 Repeat the IPv4 checks with an IPv6 client, a dedicated IPv6 edge address and an IPv6 origin. Inspect `sudo nft list table ip6 wraplink` and `sudo conntrack -L -f ipv6`. The guards should match the 16-byte source address against `entitled_v6`. Verify that only authorized clients can use TCP and UDP forwarding, that DNS answers with the edge AAAA address after agent acknowledgement, and that usage counters increase for the IPv6 entitlement. For automatic egress, also inspect `ip -6 rule show` and the IPv6 Docker forwarding and SNAT rules.
+
+## Shared allocation validation
+
+Repeat the kernel-level tests in a disposable shared-mode deployment. Verify backend route activation and generation fencing, both DNS controllers returning the assigned IP, lease withdrawal, edge restart and authorized versus unauthorized client traffic. Verify dataplane cleanup before switching allocation modes. Passing backend PostgreSQL and DNS HTTP tests does not replace these live checks.
