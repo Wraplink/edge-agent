@@ -47,6 +47,7 @@ type Agent struct {
 	routeCapacity int
 
 	dnsClient               *client.Client
+	sharedAllocations       *client.SharedAllocations
 	routeInventory          *inventory.Client
 	routeInventoryWithdrawn bool
 	backendHealth           *inventory.AgentHealthClient
@@ -92,6 +93,22 @@ func New(
 		active:         make(map[string]client.Lease),
 		entitlements:   make(map[string]client.AccessGrant),
 	}
+}
+
+func (a *Agent) SetSharedAllocations(c *client.SharedAllocations) { a.sharedAllocations = c }
+
+func (a *Agent) pollAllocations(ctx context.Context, sni, route int) (client.PollResponse, error) {
+	if a.sharedAllocations != nil {
+		return a.sharedAllocations.Poll(ctx, sni, route)
+	}
+	return a.dnsClient.Poll(ctx, a.id, sni, route)
+}
+
+func (a *Agent) reportAllocation(ctx context.Context, report client.ReportRequest) error {
+	if a.sharedAllocations != nil {
+		return a.sharedAllocations.Report(ctx, report)
+	}
+	return a.dnsClient.Report(ctx, report)
 }
 
 func (a *Agent) SetBackendHealth(c inventory.AgentHealthClient) { a.backendHealth = &c }
@@ -249,7 +266,7 @@ func (a *Agent) cycle(ctx context.Context) error {
 		return nil
 	}
 
-	response, err := a.dnsClient.Poll(ctx, a.id, sniAvailable, routeAvailable)
+	response, err := a.pollAllocations(ctx, sniAvailable, routeAvailable)
 	if err != nil {
 		return fmt.Errorf("poll dns-control: %w", err)
 	}
@@ -334,7 +351,7 @@ func (a *Agent) processSNILease(ctx context.Context, lease client.Lease) error {
 		AddressIPv6: result.AddressIPv6,
 		SNI:         result.SNI,
 	}
-	if err := a.dnsClient.Report(ctx, report); err != nil {
+	if err := a.reportAllocation(ctx, report); err != nil {
 		a.sniForwarder.Remove(lease.Domain)
 		if releaseErr := a.sniAllocator.Release(ctx, lease.Domain, result); releaseErr != nil {
 			log.Printf("agent: release SNI after report failure domain=%s: %v", lease.Domain, releaseErr)
@@ -413,7 +430,7 @@ func (a *Agent) processRouteLease(ctx context.Context, lease client.Lease) error
 		RouteID:    activeLease.RouteID,
 		Generation: lease.Generation,
 	}
-	if err := a.dnsClient.Report(ctx, report); err != nil {
+	if err := a.reportAllocation(ctx, report); err != nil {
 		_ = a.dataplane.Remove(ctx, lease.ID)
 		_ = a.routeAllocator.Release(ctx, lease.Domain, result)
 		return fmt.Errorf("report route allocation: %w", err)
@@ -437,7 +454,7 @@ func (a *Agent) processRouteLease(ctx context.Context, lease client.Lease) error
 }
 
 func (a *Agent) reportFailure(ctx context.Context, lease client.Lease) error {
-	return a.dnsClient.Report(ctx, client.ReportRequest{
+	return a.reportAllocation(ctx, client.ReportRequest{
 		AgentID:    a.id,
 		LeaseID:    lease.ID,
 		Success:    false,
@@ -450,11 +467,15 @@ func (a *Agent) reportFailure(ctx context.Context, lease client.Lease) error {
 func (a *Agent) sendHeartbeat(ctx context.Context) error {
 	leaseIDs := a.activeLeaseIDs()
 	entitlementRevision := a.currentEntitlementRevision()
+	dnsLeaseIDs := leaseIDs
+	if a.sharedAllocations != nil {
+		dnsLeaseIDs = nil
+	}
 
 	response, err := a.dnsClient.Heartbeat(
 		ctx,
 		a.id,
-		leaseIDs,
+		dnsLeaseIDs,
 		entitlementRevision,
 	)
 	if err != nil {
@@ -481,6 +502,13 @@ func (a *Agent) sendHeartbeat(ctx context.Context) error {
 		}
 	}
 
+	if a.sharedAllocations != nil {
+		release, err := a.sharedAllocations.Heartbeat(ctx, leaseIDs)
+		if err != nil {
+			return err
+		}
+		response.ReleaseLeaseIDs = release
+	}
 	for _, leaseID := range response.ReleaseLeaseIDs {
 		if err := a.releaseLease(ctx, leaseID); err != nil {
 			reconcileErrs = append(reconcileErrs, fmt.Errorf("release lease %s: %w", leaseID, err))

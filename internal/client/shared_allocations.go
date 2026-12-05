@@ -1,0 +1,84 @@
+package client
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+)
+
+// SharedAllocations transports lease operations independently of DNS
+// registration, origin resolution and entitlement synchronization.
+type SharedAllocations struct {
+	baseURL, agentID, token string
+	httpClient              *http.Client
+}
+
+func NewSharedAllocations(baseURL, agentID, token string) (*SharedAllocations, error) {
+	u, err := url.Parse(strings.TrimRight(strings.TrimSpace(baseURL), "/"))
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || strings.TrimSpace(agentID) == "" || strings.TrimSpace(token) == "" {
+		return nil, fmt.Errorf("invalid shared allocation credentials or HTTPS URL")
+	}
+	return &SharedAllocations{baseURL: u.String(), agentID: agentID, token: token, httpClient: &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+}
+
+func (c *SharedAllocations) post(ctx context.Context, operation string, body any, result any) error {
+	data, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	path := "/api/v1/internal/network/allocations/" + operation
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+path, bytes.NewReader(data))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Network-Agent-ID", c.agentID)
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return &HTTPStatusError{StatusCode: resp.StatusCode, Path: path, BaseURL: c.baseURL}
+	}
+	if result == nil {
+		return nil
+	}
+	const maxBytes = 32 << 20
+	payload, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+	if err != nil {
+		return err
+	}
+	if len(payload) > maxBytes {
+		return fmt.Errorf("allocation response too large")
+	}
+	return json.Unmarshal(payload, result)
+}
+
+func (c *SharedAllocations) Poll(ctx context.Context, sni, route int) (PollResponse, error) {
+	var response PollResponse
+	err := c.post(ctx, "poll", map[string]int{"sni_available": sni, "route_available": route}, &response)
+	return response, err
+}
+
+func (c *SharedAllocations) Report(ctx context.Context, report ReportRequest) error {
+	if report.AgentID != c.agentID {
+		return fmt.Errorf("allocation report agent mismatch")
+	}
+	return c.post(ctx, "report", report, nil)
+}
+
+func (c *SharedAllocations) Heartbeat(ctx context.Context, ids []string) ([]string, error) {
+	var response struct {
+		Release []string `json:"release_lease_ids"`
+	}
+	err := c.post(ctx, "heartbeat", map[string][]string{"lease_ids": ids}, &response)
+	return response.Release, err
+}
