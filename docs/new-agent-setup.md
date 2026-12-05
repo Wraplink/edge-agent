@@ -258,3 +258,7 @@ address cannot be bound, startup fails.
 With the repository's Docker Compose deployment, apply the change with
 `docker compose up -d --build --no-deps edge-agent`. Verify the listening
 addresses with `ss -lntp 'sport = :443'`.
+
+## Optional shared allocation mode
+
+Set `WRAPLINK_SHARED_ALLOCATIONS_ENABLED=true` in `.env.local` only during coordinated migration. Configure the backend HTTPS URL, `NETWORK_CONTROL_KEY` and individual `WRAPLINK_SESSION_AGENT_TOKEN` even for SNI-only agents and when disconnect polling is disabled. Existing DNS registration and entitlement synchronization remain in use; lease poll, report and renewal move to backend. Recreate the container and verify the shared backend allocation lifecycle startup log. See [platform migration](https://github.com/Wraplink/platform/blob/main/docs/shared-allocations-migration.md).
