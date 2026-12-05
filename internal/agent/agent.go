@@ -47,7 +47,7 @@ type Agent struct {
 	routeCapacity int
 
 	dnsClient               *client.Client
- sharedAllocations *client.SharedAllocations
+	sharedAllocations       *client.SharedAllocations
 	routeInventory          *inventory.Client
 	routeInventoryWithdrawn bool
 	backendHealth           *inventory.AgentHealthClient
@@ -97,14 +97,18 @@ func New(
 
 func (a *Agent) SetSharedAllocations(c *client.SharedAllocations) { a.sharedAllocations = c }
 
-func (a *Agent) pollAllocations(ctx context.Context, sni, route int) (client.PollResponse,error) {
- if a.sharedAllocations != nil { return a.sharedAllocations.Poll(ctx,sni,route) }
- return a.dnsClient.Poll(ctx,a.id,sni,route)
+func (a *Agent) pollAllocations(ctx context.Context, sni, route int) (client.PollResponse, error) {
+	if a.sharedAllocations != nil {
+		return a.sharedAllocations.Poll(ctx, sni, route)
+	}
+	return a.dnsClient.Poll(ctx, a.id, sni, route)
 }
 
 func (a *Agent) reportAllocation(ctx context.Context, report client.ReportRequest) error {
- if a.sharedAllocations != nil { return a.sharedAllocations.Report(ctx,report) }
- return a.dnsClient.Report(ctx,report)
+	if a.sharedAllocations != nil {
+		return a.sharedAllocations.Report(ctx, report)
+	}
+	return a.dnsClient.Report(ctx, report)
 }
 
 func (a *Agent) SetBackendHealth(c inventory.AgentHealthClient) { a.backendHealth = &c }
@@ -463,8 +467,10 @@ func (a *Agent) reportFailure(ctx context.Context, lease client.Lease) error {
 func (a *Agent) sendHeartbeat(ctx context.Context) error {
 	leaseIDs := a.activeLeaseIDs()
 	entitlementRevision := a.currentEntitlementRevision()
- dnsLeaseIDs := leaseIDs
- if a.sharedAllocations != nil { dnsLeaseIDs = nil }
+	dnsLeaseIDs := leaseIDs
+	if a.sharedAllocations != nil {
+		dnsLeaseIDs = nil
+	}
 
 	response, err := a.dnsClient.Heartbeat(
 		ctx,
@@ -497,11 +503,13 @@ func (a *Agent) sendHeartbeat(ctx context.Context) error {
 	}
 
 	if a.sharedAllocations != nil {
-  release, err := a.sharedAllocations.Heartbeat(ctx,leaseIDs)
-  if err != nil { return err }
-  response.ReleaseLeaseIDs = release
- }
- for _, leaseID := range response.ReleaseLeaseIDs {
+		release, err := a.sharedAllocations.Heartbeat(ctx, leaseIDs)
+		if err != nil {
+			return err
+		}
+		response.ReleaseLeaseIDs = release
+	}
+	for _, leaseID := range response.ReleaseLeaseIDs {
 		if err := a.releaseLease(ctx, leaseID); err != nil {
 			reconcileErrs = append(reconcileErrs, fmt.Errorf("release lease %s: %w", leaseID, err))
 		}
