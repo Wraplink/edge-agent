@@ -85,7 +85,19 @@ func main() {
 		dataplaneManager,
 	)
 
-	if cfg.Backend.URL != "" && cfg.Backend.ControlKey != "" {
+	if os.Getenv("WRAPLINK_SHARED_ALLOCATIONS_ENABLED") == "true" {
+  if cfg.Backend.ControlKey == "" {
+   log.Fatal("shared allocations require backend health registration")
+  }
+  shared, err := client.NewSharedAllocations(cfg.Backend.URL, cfg.Agent.ID, os.Getenv("WRAPLINK_SESSION_AGENT_TOKEN"))
+  if err != nil {
+   log.Fatalf("initialize shared allocations: %v", err)
+  }
+  service.SetSharedAllocations(shared)
+  log.Printf("shared backend allocation lifecycle enabled")
+ }
+
+ if cfg.Backend.URL != "" && cfg.Backend.ControlKey != "" {
 		service.SetBackendHealth(inventory.AgentHealthClient{URL: cfg.Backend.URL, Key: cfg.Backend.ControlKey})
 		service.SetRouteInventory(inventory.Client{URL: cfg.Backend.URL, Key: cfg.Backend.ControlKey}, cfg.Backend.RoutePublicIPs)
 	}
