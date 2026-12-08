@@ -35,6 +35,10 @@ edge:
   sni:
     enabled: ${EDGE_SNI_ENABLED}
     listen_address: "${EDGE_SNI_LISTEN_ADDRESS}"
+    # Enable only after DNS Control supports global block snapshots.
+    gaming_dynamic: false
+    # Overridden by EDGE_SNI_BLOCK_LIST_TTL when nonempty.
+    block_list_ttl: 45s
     max_connections: 1024
     client_hello_timeout: 5s
 

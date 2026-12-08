@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"net/url"
 	"os"
 	"regexp"
 	"sort"
@@ -23,6 +24,7 @@ type Config struct {
 }
 
 type OriginDNSConfig struct {
+	PublicURL     string `yaml:"public_url"`
 	Enabled       bool   `yaml:"enabled"`
 	ListenAddress string `yaml:"listen_address"`
 	Token         string `yaml:"token"`
@@ -118,6 +120,9 @@ func (c Config) validateRouteEgress() error {
 }
 
 type SNIConfig struct {
+	BlockListTTL       time.Duration `yaml:"block_list_ttl"`
+	GamingDynamic      bool          `yaml:"gaming_dynamic"`
+	GamingExcludedIPs  []string      `yaml:"gaming_excluded_ips"`
 	Enabled            bool          `yaml:"enabled"`
 	ListenAddresses    []string      `yaml:"listen_addresses"`
 	ListenAddress      string        `yaml:"listen_address"`
@@ -160,6 +165,16 @@ func Load(filename string) (Config, error) {
 		return Config{}, fmt.Errorf("parse config %q: %w", filename, err)
 	}
 
+	if value := strings.TrimSpace(os.Getenv("EDGE_SNI_BLOCK_LIST_TTL")); value != "" {
+		ttl, err := time.ParseDuration(value)
+		if err != nil || ttl <= 0 {
+			return Config{}, fmt.Errorf("invalid EDGE_SNI_BLOCK_LIST_TTL %q", value)
+		}
+		cfg.Edge.SNI.BlockListTTL = ttl
+	}
+	if cfg.Edge.SNI.BlockListTTL == 0 {
+		cfg.Edge.SNI.BlockListTTL = 45 * time.Second
+	}
 	cfg.DNSControl.URL = strings.TrimRight(strings.TrimSpace(cfg.DNSControl.URL), "/")
 	cfg.Backend.URL = strings.TrimRight(strings.TrimSpace(cfg.Backend.URL), "/")
 	cfg.Backend.UsageOutboxDir = strings.TrimSpace(cfg.Backend.UsageOutboxDir)
@@ -218,11 +233,31 @@ func (c BackendConfig) UsageKey() string {
 }
 
 func (c Config) Validate() error {
+	if c.Edge.SNI.BlockListTTL < 0 {
+		return fmt.Errorf("edge.sni.block_list_ttl must be positive")
+	}
+	if c.Edge.SNI.GamingDynamic && c.Edge.SNI.BlockListTTL > 0 && c.Edge.SNI.BlockListTTL <= c.Agent.Interval {
+		return fmt.Errorf("edge.sni.block_list_ttl must exceed agent.interval")
+	}
+	if c.Edge.SNI.GamingDynamic && !c.Edge.SNI.Enabled {
+		return fmt.Errorf("edge.sni.gaming_dynamic requires SNI enabled")
+	}
+	for _, address := range c.Edge.SNI.GamingExcludedIPs {
+		if _, err := netip.ParseAddr(address); err != nil {
+			return fmt.Errorf("invalid gaming excluded IP %q", address)
+		}
+	}
 	if c.Backend.RouteUsageEnabled && (c.Backend.UsageOutboxDir == "" || strings.TrimSpace(c.Backend.UsageIngestKey) == "" || c.Agent.Capacity.Route <= 0) {
 		return fmt.Errorf("Full Route usage requires backend.usage_outbox_dir, backend.usage_ingest_key, and positive agent route capacity")
 	}
 	if c.Backend.UsageOutboxDir != "" && (c.Backend.URL == "" || c.Backend.UsageKey() == "") {
 		return fmt.Errorf("backend.url and a usage ingestion key are required when usage_outbox_dir is configured")
+	}
+	if c.OriginDNS.PublicURL != "" {
+		u, err := url.Parse(c.OriginDNS.PublicURL)
+		if !c.OriginDNS.Enabled || err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+			return fmt.Errorf("origin_dns.public_url requires enabled origin DNS and an HTTPS origin")
+		}
 	}
 	if c.OriginDNS.Enabled {
 		if len(c.OriginDNS.Token) < 32 {

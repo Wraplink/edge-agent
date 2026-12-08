@@ -8,6 +8,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"strings"
@@ -55,10 +56,12 @@ func main() {
 		log.Fatal("no advertised edge.addresses match the configured SNI listeners")
 	}
 	dnsClient.SetDiagnostics(client.Diagnostics{
-		AdvertisedIPs:    cfg.Edge.Addresses,
-		UpstreamDNS:      cfg.Edge.UpstreamDNS,
-		SNIEnabled:       cfg.Edge.SNI.Enabled,
-		SNIListenAddress: strings.Join(bindAddresses, ", "),
+		OriginDNSURL:         cfg.OriginDNS.PublicURL,
+		AdvertisedIPs:        cfg.Edge.Addresses,
+		UpstreamDNS:          cfg.Edge.UpstreamDNS,
+		SNIEnabled:           cfg.Edge.SNI.Enabled,
+		GamingDynamicEnabled: cfg.Edge.SNI.Enabled && cfg.Edge.SNI.GamingDynamic,
+		SNIListenAddress:     strings.Join(bindAddresses, ", "),
 	})
 	sniAllocator := allocator.NewSNI(sniAddresses, cfg.Backend.RoutePublicIPs)
 	routeAllocator := allocator.NewRoute(cfg.Edge.Addresses)
@@ -98,7 +101,15 @@ func main() {
 	}
 
 	if cfg.Backend.URL != "" && cfg.Backend.ControlKey != "" {
-		service.SetBackendHealth(inventory.AgentHealthClient{URL: cfg.Backend.URL, Key: cfg.Backend.ControlKey})
+		service.SetBackendHealth(inventory.AgentHealthClient{
+			URL: cfg.Backend.URL,
+			Key: cfg.Backend.ControlKey,
+			Diagnostics: inventory.AgentDiagnostics{
+				AdvertisedIPs:        cfg.Edge.Addresses,
+				SNIEnabled:           cfg.Edge.SNI.Enabled,
+				GamingDynamicEnabled: cfg.Edge.SNI.Enabled && cfg.Edge.SNI.GamingDynamic,
+			},
+		})
 		service.SetRouteInventory(inventory.Client{URL: cfg.Backend.URL, Key: cfg.Backend.ControlKey}, cfg.Backend.RoutePublicIPs)
 	}
 	service.SetUpstreamDNS(cfg.Edge.UpstreamDNS)
@@ -203,9 +214,26 @@ func main() {
 			log.Printf("SNI listener started address=%s", listener.Addr())
 		}
 		proxy := &sniproxy.Proxy{
+			BlockListTTL:       cfg.Edge.SNI.BlockListTTL,
 			Access:             authorizer,
 			MaxConnections:     cfg.Edge.SNI.MaxConnections,
 			ClientHelloTimeout: cfg.Edge.SNI.ClientHelloTimeout,
+		}
+		if cfg.Edge.SNI.GamingDynamic {
+			if err := origindns.ValidateUpstreams(cfg.Edge.UpstreamDNS); err != nil {
+				log.Fatalf("gaming origin DNS: %v", err)
+			}
+			resolver := origindns.GamingResolver{Upstreams: cfg.Edge.UpstreamDNS}
+			for _, addresses := range [][]string{cfg.Edge.Addresses, cfg.Backend.RoutePublicIPs, cfg.Edge.SNI.GamingExcludedIPs} {
+				for _, value := range addresses {
+					address, err := netip.ParseAddr(value)
+					if err != nil {
+						log.Fatalf("gaming excluded IP: %v", err)
+					}
+					resolver.Excluded = append(resolver.Excluded, address)
+				}
+			}
+			proxy.GamingResolve = resolver.Resolve
 		}
 		if usageOutbox != nil {
 			persistUsage := func(measurement sniproxy.SessionUsage) error {

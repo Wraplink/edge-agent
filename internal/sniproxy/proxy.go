@@ -41,7 +41,7 @@ type SessionEndObserver func(string)
 type UsageObserver func(SessionUsage)
 
 // Proxy forwards TLS streams based on the client's SNI without decrypting TLS.
-// Only explicitly registered destinations are routable.
+// Dynamic destinations require explicit gaming authorization and a configured resolver.
 type Proxy struct {
 	OnUsage            UsageObserver
 	OnSessionStart     SessionStartObserver
@@ -49,16 +49,69 @@ type Proxy struct {
 	PersistUsage       func(SessionUsage) error
 	UsageInterval      time.Duration
 	Access             *Authorizer
+	BlockListTTL       time.Duration
+	GamingResolve      func(context.Context, string) (string, error)
 	DialTimeout        time.Duration
 	MaxConnections     int
 	ClientHelloTimeout time.Duration
 	mu                 sync.RWMutex
+	blocked            map[string]struct{}
+	blockListExpires   time.Time
 	targets            map[string]string
 	sessions           map[string]map[net.Conn]struct{}
 	active             map[net.Conn]struct{}
 	sessionIDs         map[string]net.Conn
 	sessionUpstreams   map[string]net.Conn
 	sessionDetails     map[string]ActiveSession
+}
+
+// ReplaceBlockList atomically replaces the global suffix block list.
+func (p *Proxy) ReplaceBlockList(domains []string) {
+	next := make(map[string]struct{}, len(domains))
+	for _, name := range domains {
+		name = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(name)), ".")
+		if name != "" {
+			next[name] = struct{}{}
+		}
+	}
+	p.mu.Lock()
+	p.blocked = next
+	ttl := p.BlockListTTL
+	if ttl <= 0 {
+		ttl = 45 * time.Second
+	}
+	p.blockListExpires = time.Now().Add(ttl)
+	var closeList []net.Conn
+	for name, sessions := range p.sessions {
+		if p.blockedLocked(name) {
+			for conn := range sessions {
+				closeList = append(closeList, conn)
+			}
+		}
+	}
+	p.mu.Unlock()
+	for _, conn := range closeList {
+		_ = conn.Close()
+	}
+}
+
+// blockedLocked requires the proxy mutex to be held.
+func (p *Proxy) blockedLocked(name string) bool {
+	// Dynamic Gaming forwarding requires a fresh authenticated policy snapshot.
+	if p.GamingResolve != nil && !time.Now().Before(p.blockListExpires) {
+		return true
+	}
+	name = strings.TrimSuffix(strings.ToLower(name), ".")
+	for {
+		if _, ok := p.blocked[name]; ok {
+			return true
+		}
+		i := strings.IndexByte(name, '.')
+		if i < 0 {
+			return false
+		}
+		name = name[i+1:]
+	}
 }
 
 // ActiveSessions returns a consistent snapshot of established SNI streams.
@@ -291,12 +344,34 @@ func (p *Proxy) handle(ctx context.Context, raw net.Conn) {
 	}
 	p.mu.RLock()
 	target := p.targets[serverName]
+	blocked := p.blockedLocked(serverName)
 	p.mu.RUnlock()
-	if target == "" || !p.Access.Allowed(host) {
+	if blocked {
 		return
 	}
+	dynamic := target == ""
+	if dynamic {
+		if p.GamingResolve == nil || !p.Access.GamingAllowed(host) {
+			return
+		}
+		resolveCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		target, err = p.GamingResolve(resolveCtx, serverName)
+		cancel()
+		if err != nil || target == "" {
+			return
+		}
+	}
+	validTarget := func(current string) bool {
+		if p.blockedLocked(serverName) {
+			return false
+		}
+		if dynamic {
+			return current == "" && p.Access.GamingAllowed(host)
+		}
+		return current == target && p.Access.Allowed(host)
+	}
 	p.mu.Lock()
-	if p.targets[serverName] != target || !p.Access.Allowed(host) {
+	if !validTarget(p.targets[serverName]) {
 		p.mu.Unlock()
 		return
 	}
@@ -325,6 +400,12 @@ func (p *Proxy) handle(ctx context.Context, raw net.Conn) {
 		return
 	}
 	defer upstream.Close()
+	p.mu.RLock()
+	stillAllowed := validTarget(p.targets[serverName])
+	p.mu.RUnlock()
+	if !stillAllowed {
+		return
+	}
 	// Register only after the upstream connection succeeds. Random identifiers
 	// are scoped to this process and cannot be selected by a remote client.
 	var randomID [16]byte
@@ -455,7 +536,7 @@ func (p *Proxy) handle(ctx context.Context, raw net.Conn) {
 				p.mu.RLock()
 				currentTarget := p.targets[serverName]
 				p.mu.RUnlock()
-				if !p.Access.Allowed(host) || currentTarget != target {
+				if !validTarget(currentTarget) {
 					_ = raw.Close()
 					_ = upstream.Close()
 					return

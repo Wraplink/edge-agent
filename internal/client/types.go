@@ -10,11 +10,13 @@ type Capacity struct {
 }
 
 type Diagnostics struct {
-	AdvertisedIPs    []string `json:"advertised_ips,omitempty"`
-	UpstreamDNS      []string `json:"upstream_dns,omitempty"`
-	SNIEnabled       bool     `json:"sni_enabled"`
-	SNIListenAddress string   `json:"sni_listen_address,omitempty"`
-	Version          string   `json:"version,omitempty"`
+	OriginDNSURL         string   `json:"origin_dns_url,omitempty"`
+	AdvertisedIPs        []string `json:"advertised_ips,omitempty"`
+	UpstreamDNS          []string `json:"upstream_dns,omitempty"`
+	SNIEnabled           bool     `json:"sni_enabled"`
+	GamingDynamicEnabled bool     `json:"gaming_dynamic_enabled"`
+	SNIListenAddress     string   `json:"sni_listen_address,omitempty"`
+	Version              string   `json:"version,omitempty"`
 }
 
 // ---------- Agent registration ----------
@@ -72,6 +74,7 @@ type Lease struct {
 // ---------- Entitlement access grants ----------
 
 type AccessGrant struct {
+	ConnectionMode string    `json:"connectionMode,omitempty"`
 	EntitlementID  string    `json:"entitlementId"`
 	SubscriptionID string    `json:"subscriptionId"`
 	ClientIP       string    `json:"clientIp"`
@@ -87,6 +90,7 @@ type HeartbeatRequest struct {
 }
 
 type HeartbeatResponse struct {
+	BlockedDomains      []string      `json:"blocked_domains"`
 	OK                  bool          `json:"ok"`
 	Registered          bool          `json:"registered"`
 	Revision            uint64        `json:"revision"`
