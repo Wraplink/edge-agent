@@ -138,7 +138,7 @@ When configured, the SNI agent reports active sessions and polls `https://api.wr
 This feature is disabled by default. SNI lease activation normally
 resolves upstream origin IPs using `edge.upstream_dns`. It can instead
 request the origin address from DNS Control, which may itself delegate the
-lookup to a designated Edge Agent.
+lookup to a configured Edge Agent resolver pool.
 
 ### 1. Set up a dedicated origin resolver Edge Agent
 
@@ -173,7 +173,7 @@ upstream addresses.
 
 ### 2. Configure DNS Control
 
-Set `dns.origin_agent_url` to the HTTPS reverse proxy origin and
+Set `dns.origin_agent_url` to the HTTPS origin (or comma-separated HTTPS origins on DNS Control versions supporting multiple general endpoints) and
 `dns.origin_agent_token` to the same secret in DNS Control's
 `config.yaml`. See
 [DNS Control setup](https://github.com/Wraplink/dns-control/blob/main/docs/new-dns-control-setup.md).
@@ -194,7 +194,7 @@ edge:
 The default is `local`. This switch uses the agent's existing
 authenticated DNS Control API connection to request
 `POST /api/v1/dns/origin-ipv4` with an IPv6 fallback through `POST /api/v1/dns/origin-ipv6`. DNS Control may delegate to its
-statically configured origin agent, if enabled. The option affects
+configured origin resolver pool, if enabled. The option affects
 SNI lease origin lookup; it does not change ordinary client DNS
 answers or automatically select an agent for each lease.
 
@@ -277,7 +277,7 @@ origin_dns:
     key_file: "/etc/edge-agent/tls/privkey.pem"
 ```
 
-Replace the example allowed IP with actual DNS Control egress addresses (IPv4, IPv6 or CIDR). Restrict TCP/9092 at the host firewall as well. Use a shared secret of at least 32 characters matching DNS Control. Set EDGE_ORIGIN_DNS_PUBLIC_URL to the trusted HTTPS origin, including port 9092, and explicitly configure the same URL in DNS_GAMING_EDGE_URLS on DNS Control. The public URL is diagnostic metadata only. Use independent local upstream resolvers.
+Replace the example allowed IP with actual DNS Control egress addresses (IPv4, IPv6 or CIDR). Restrict TCP/9092 at the host firewall as well. Use a shared secret of at least 32 characters matching DNS Control. Set EDGE_ORIGIN_DNS_PUBLIC_URL to the trusted HTTPS origin, including port 9092, and explicitly configure the same URL in DNS_GAMING_EDGE_URLS or DNS_ORIGIN_AGENT_URL on DNS Control, as appropriate. Upgraded DNS Control supports multiple HTTPS endpoints in both variables with round-robin and failover. The public URL is diagnostic metadata only. Use independent local upstream resolvers.
 
 ```bash
 docker compose --env-file .env.local -f docker-compose.yml -f docker-compose.tls.yml config --quiet
