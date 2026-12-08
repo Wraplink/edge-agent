@@ -90,6 +90,7 @@ type HeartbeatRequest struct {
 }
 
 type HeartbeatResponse struct {
+	BlockedDomains      []string      `json:"blocked_domains"`
 	OK                  bool          `json:"ok"`
 	Registered          bool          `json:"registered"`
 	Revision            uint64        `json:"revision"`
