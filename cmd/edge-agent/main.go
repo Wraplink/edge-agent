@@ -7,6 +7,7 @@ import (
 	"flag"
 	"log"
 	"net"
+	"net/netip"
 	"net/http"
 	"os"
 	"os/signal"
@@ -207,6 +208,22 @@ func main() {
 			Access:             authorizer,
 			MaxConnections:     cfg.Edge.SNI.MaxConnections,
 			ClientHelloTimeout: cfg.Edge.SNI.ClientHelloTimeout,
+		}
+		if cfg.Edge.SNI.GamingDynamic {
+			if err := origindns.ValidateUpstreams(cfg.Edge.UpstreamDNS); err != nil {
+				log.Fatalf("gaming origin DNS: %v", err)
+			}
+			resolver := origindns.GamingResolver{Upstreams: cfg.Edge.UpstreamDNS}
+			for _, addresses := range [][]string{cfg.Edge.Addresses, cfg.Backend.RoutePublicIPs, cfg.Edge.SNI.GamingExcludedIPs} {
+				for _, value := range addresses {
+					address, err := netip.ParseAddr(value)
+					if err != nil {
+						log.Fatalf("gaming excluded IP: %v", err)
+					}
+					resolver.Excluded = append(resolver.Excluded, address)
+				}
+			}
+			proxy.GamingResolve = resolver.Resolve
 		}
 		if usageOutbox != nil {
 			persistUsage := func(measurement sniproxy.SessionUsage) error {
