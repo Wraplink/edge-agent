@@ -73,6 +73,7 @@ type Lease struct {
 // ---------- Entitlement access grants ----------
 
 type AccessGrant struct {
+	ConnectionMode string    `json:"connectionMode,omitempty"`
 	EntitlementID  string    `json:"entitlementId"`
 	SubscriptionID string    `json:"subscriptionId"`
 	ClientIP       string    `json:"clientIp"`
