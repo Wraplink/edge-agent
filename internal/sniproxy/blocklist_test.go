@@ -2,6 +2,8 @@ package sniproxy
 
 import (
 	"context"
+	"io"
+	"net"
 	"testing"
 	"time"
 )
@@ -43,5 +45,40 @@ func TestBlockListFreshnessAndReplacement(t *testing.T) {
 	p.ReplaceBlockList([]string{})
 	if blocked("allowed.example") {
 		t.Fatal("fresh snapshot must restore access")
+	}
+}
+
+func TestBlockListRevokesMatchingSessions(t *testing.T) {
+	blocked, blockedPeer := net.Pipe()
+	defer blocked.Close()
+	defer blockedPeer.Close()
+	allowed, allowedPeer := net.Pipe()
+	defer allowed.Close()
+	defer allowedPeer.Close()
+	p := &Proxy{sessions: map[string]map[net.Conn]struct{}{
+		"api.blocked.example": {blocked: {}},
+		"allowed.example":     {allowed: {}},
+	}}
+	p.ReplaceBlockList([]string{"blocked.example"})
+	if err := blockedPeer.SetWriteDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := blockedPeer.Write([]byte("x")); err != io.ErrClosedPipe {
+		t.Fatalf("expected closed blocked session, got %v", err)
+	}
+	if err := allowedPeer.SetWriteDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		var b [1]byte
+		_, err := allowed.Read(b[:])
+		done <- err
+	}()
+	if _, err := allowedPeer.Write([]byte("x")); err != nil {
+		t.Fatalf("allowed session closed: %v", err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }
