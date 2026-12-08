@@ -17,7 +17,7 @@ type blockListForwarder struct {
 }
 
 func (f *blockListForwarder) Register(string, string) error { return nil }
-func (f *blockListForwarder) Remove(string) {}
+func (f *blockListForwarder) Remove(string)                 {}
 func (f *blockListForwarder) ReplaceBlockList(domains []string) {
 	f.calls++
 	f.domains = append([]string{}, domains...)
