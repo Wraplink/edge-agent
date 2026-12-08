@@ -49,8 +49,13 @@ diagnostics:
   token: "" # Set to ${WRAPLINK_DIAGNOSTICS_TOKEN} when enabling diagnostics
 
 # Optional authenticated origin DNS service for DNS Control.
-# Expose only through a TLS-terminating, IP-restricted reverse proxy.
+# Enable native TLS and restrict source IPs for remote access.
 origin_dns:
   enabled: false
   listen_address: "127.0.0.1:9092"
   token: ""
+  allowed_ips: []
+  tls:
+    enabled: false
+    cert_file: "/etc/edge-agent/tls/fullchain.pem"
+    key_file: "/etc/edge-agent/tls/privkey.pem"
