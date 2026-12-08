@@ -136,7 +136,17 @@ func main() {
 		if err != nil {
 			log.Fatalf("origin DNS listener: %v", err)
 		}
-		server := &http.Server{Handler: origindns.Handler{Token: cfg.OriginDNS.Token, Upstreams: cfg.Edge.UpstreamDNS}, ReadHeaderTimeout: 5 * time.Second}
+		handler, err := origindns.RestrictSources(origindns.Handler{Token: cfg.OriginDNS.Token, Upstreams: cfg.Edge.UpstreamDNS}, cfg.OriginDNS.AllowedIPs)
+		if err != nil {
+			log.Fatalf("origin DNS: %v", err)
+		}
+		server := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second}
+		if cfg.OriginDNS.TLS.Enabled {
+			server.TLSConfig, err = origindns.TLSConfig(cfg.OriginDNS.TLS.CertFile, cfg.OriginDNS.TLS.KeyFile)
+			if err != nil {
+				log.Fatalf("origin DNS TLS: %v", err)
+			}
+		}
 		go func() {
 			<-ctx.Done()
 			shutdownCtx, done := context.WithTimeout(context.Background(), 5*time.Second)
@@ -144,12 +154,18 @@ func main() {
 			_ = server.Shutdown(shutdownCtx)
 		}()
 		go func() {
-			if err := server.Serve(listener); err != nil && err != http.ErrServerClosed {
+			var err error
+			if cfg.OriginDNS.TLS.Enabled {
+				err = server.ServeTLS(listener, "", "")
+			} else {
+				err = server.Serve(listener)
+			}
+			if err != nil && err != http.ErrServerClosed {
 				log.Printf("origin DNS listener failed: %v", err)
 				cancel()
 			}
 		}()
-		log.Printf("origin DNS API listening on %s (requires HTTPS reverse proxy)", listener.Addr())
+		log.Printf("origin DNS API listening on %s (native TLS: %t)", listener.Addr(), cfg.OriginDNS.TLS.Enabled)
 	}
 
 	var usageOutbox *usage.Outbox

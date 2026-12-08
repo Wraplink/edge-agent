@@ -1,0 +1,4 @@
+services:
+  edge-agent:
+    volumes:
+      - ${EDGE_ORIGIN_TLS_DIR:-./tls}:/etc/edge-agent/tls:ro
