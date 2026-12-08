@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 const testConfig = `dns_control:
@@ -149,5 +150,45 @@ func TestValidateRouteEgressAllowsPartialOverrides(t *testing.T) {
 	cfg.Edge.RouteEgress["192.0.2.3"] = cfg.Edge.RouteEgress["192.0.2.2"]
 	if err := cfg.validateRouteEgress(); err == nil {
 		t.Fatal("expected an error for overlapping routing table and priority")
+	}
+}
+
+func TestBlockListTTLConfiguration(t *testing.T) {
+	t.Setenv("DNS_CONTROL_API_URL", "http://127.0.0.1:8080")
+	t.Setenv("DNS_CONTROL_API_TOKEN", "example-local-token")
+	base := testConfig + "  sni:\n    enabled: true\n    gaming_dynamic: true\n    listen_address: 127.0.0.1:8443\n    max_connections: 100\n    client_hello_timeout: 5s\n"
+	cases := []struct {
+		name string
+		yaml string
+		env  string
+		want time.Duration
+		fail bool
+	}{
+		{"default", "", "", 45 * time.Second, false},
+		{"yaml", "    block_list_ttl: 60s\n", "", time.Minute, false},
+		{"override", "    block_list_ttl: 60s\n", "90s", 90 * time.Second, false},
+		{"invalid", "", "invalid", 0, true},
+		{"negative", "", "-1s", 0, true},
+		{"zero", "", "0s", 0, true},
+		{"heartbeat boundary", "", "10s", 0, true},
+		{"shorter than heartbeat", "", "5s", 0, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("EDGE_SNI_BLOCK_LIST_TTL", tc.env)
+			cfg, err := Load(writeTestConfig(t, base+tc.yaml))
+			if tc.fail {
+				if err == nil {
+					t.Fatal("expected invalid TTL to be rejected")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Edge.SNI.BlockListTTL != tc.want {
+				t.Fatalf("TTL = %s, want %s", cfg.Edge.SNI.BlockListTTL, tc.want)
+			}
+		})
 	}
 }
