@@ -17,22 +17,34 @@ type Authorizer struct {
 	mu       sync.RWMutex
 	enforced bool
 	grants   map[string]time.Time
+	gaming   map[string]time.Time
 	version  uint64
 }
 
 func (a *Authorizer) Replace(enforced bool, grants []client.AccessGrant) error {
 	next := make(map[string]time.Time, len(grants))
+	gaming := make(map[string]time.Time, len(grants))
+	restricted := make(map[string]bool, len(grants))
 	for _, grant := range grants {
 		ip := net.ParseIP(grant.ClientIP)
 		if ip == nil {
 			return fmt.Errorf("invalid client IP %q", grant.ClientIP)
 		}
 		key := ip.String()
+		if grant.ConnectionMode != "gaming" {
+			restricted[key] = true
+		} else if grant.ExpiresAt.After(gaming[key]) {
+			gaming[key] = grant.ExpiresAt
+		}
 		if expiry, ok := next[key]; !ok || grant.ExpiresAt.After(expiry) {
 			next[key] = grant.ExpiresAt
 		}
 	}
+	for key := range restricted {
+		delete(gaming, key)
+	}
 	a.mu.Lock()
+	a.gaming = gaming
 	a.enforced = enforced
 	a.grants = next
 	a.version++
@@ -52,6 +64,17 @@ func (a *Authorizer) Allowed(ip string) bool {
 	}
 	expiry, ok := a.grants[parsed.String()]
 	return ok && time.Now().Before(expiry)
+}
+
+// GamingAllowed requires an explicit, unexpired gaming grant.
+func (a *Authorizer) GamingAllowed(ip string) bool {
+	parsed := net.ParseIP(strings.TrimSpace(ip))
+	if parsed == nil {
+		return false
+	}
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.enforced && time.Now().Before(a.gaming[parsed.String()])
 }
 
 func (a *Authorizer) Version() uint64 {
