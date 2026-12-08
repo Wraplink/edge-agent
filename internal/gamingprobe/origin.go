@@ -22,6 +22,10 @@ func OriginDNS(ctx context.Context, endpoint, token, domain string, expected net
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.Port() != "9092" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || len(token) < 32 || !expected.IsValid() || expected.Zone() != "" || timeout <= 0 {
 		return fmt.Errorf("invalid origin probe configuration")
 	}
+	return checkOriginDNS(ctx, endpoint, token, domain, expected, timeout, nil)
+}
+
+func checkOriginDNS(ctx context.Context, endpoint, token, domain string, expected netip.Addr, timeout time.Duration, transport http.RoundTripper) error {
 	name, err := dnsmessage.NewName(strings.TrimSuffix(domain, ".") + ".")
 	if err != nil {
 		return err
@@ -49,7 +53,7 @@ func OriginDNS(ctx context.Context, endpoint, token, domain string, expected net
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/dns-message")
-	client := &http.Client{Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error {
+	client := &http.Client{Transport: transport, Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}}
 	resp, err := client.Do(req)
