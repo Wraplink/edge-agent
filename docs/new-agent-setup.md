@@ -276,3 +276,32 @@ origin_dns:
 ```
 
 Set both variables in .env.local. Use a shared secret of at least 32 characters matching DNS Control and an HTTPS origin such as https://edge1.example.com. Expose only POST /api/v1/dns/resolve through a TLS reverse proxy, restrict source addresses to authorized DNS Control nodes, and keep the HTTP listener private. The public_url is diagnostic metadata, not automatic authorization to receive DNS Control credentials. Add the trusted HTTPS origin explicitly to DNS_GAMING_EDGE_URLS on DNS Control. Use local origin DNS resolution on these edges to avoid recursive delegation loops.
+
+
+## Gaming mode and global block policies
+
+Enable dynamic Gaming forwarding only after upgrading DNS Control and the backend to compatible versions. Keep the existing listener addresses and limits, and add these properties under `edge.sni`:
+
+```yaml
+gaming_dynamic: true
+block_list_ttl: 45s
+```
+
+Optionally override the TTL in `.env.local`:
+
+```dotenv
+EDGE_SNI_BLOCK_LIST_TTL=45s
+```
+
+Docker Compose passes this variable through the existing env_file. The TTL must exceed the agent heartbeat interval. The default is 45 seconds. An explicit empty block snapshot clears restrictions; an omitted snapshot does not refresh freshness. Dynamic Gaming-enabled proxies deny SNI forwarding when the snapshot is missing or expired. Parent-domain blocks override child routing policies in both connection modes. Newly blocked SNI sessions are closed.
+
+Use independent origin DNS resolvers and exclude all edge and infrastructure addresses from dynamic origin forwarding. Gaming DNS rewriting and SNI forwarding support TLS connections on TCP/443; arbitrary UDP, non-TLS traffic and hardcoded destination IPs require separate routing support.
+
+After the coordinated upgrade, recreate the edge container:
+
+```bash
+docker compose up -d --build --force-recreate edge-agent
+docker compose logs --tail=100 edge-agent
+```
+
+Before enabling production traffic, verify an entitled client's blocked domain returns REFUSED with no answers, a blocked subdomain is denied even with a child routing policy, an allowed domain returns the expected edge addresses, and existing blocked TLS sessions terminate. Do not treat successful DNS resolution alone as proof that a game is reachable.
