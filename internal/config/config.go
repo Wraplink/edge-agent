@@ -24,7 +24,7 @@ type Config struct {
 }
 
 type OriginDNSConfig struct {
-	PublicURL string `yaml:"public_url"`
+	PublicURL     string `yaml:"public_url"`
 	Enabled       bool   `yaml:"enabled"`
 	ListenAddress string `yaml:"listen_address"`
 	Token         string `yaml:"token"`
