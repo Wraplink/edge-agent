@@ -32,10 +32,10 @@ type OriginDNSTLSConfig struct {
 type OriginDNSConfig struct {
 	TLS           OriginDNSTLSConfig `yaml:"tls"`
 	AllowedIPs    []string           `yaml:"allowed_ips"`
-	PublicURL     string `yaml:"public_url"`
-	Enabled       bool   `yaml:"enabled"`
-	ListenAddress string `yaml:"listen_address"`
-	Token         string `yaml:"token"`
+	PublicURL     string             `yaml:"public_url"`
+	Enabled       bool               `yaml:"enabled"`
+	ListenAddress string             `yaml:"listen_address"`
+	Token         string             `yaml:"token"`
 }
 
 type DiagnosticsConfig struct {
