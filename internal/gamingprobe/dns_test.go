@@ -31,19 +31,19 @@ func TestDNSAnswers(t *testing.T) {
 			}
 			question := q.Questions[0]
 			reply := dnsmessage.Message{
-				Header: dnsmessage.Header{ID: q.ID, Response: true, RecursionAvailable: true, RecursionDesired: q.RecursionDesired},
+				Header:    dnsmessage.Header{ID: q.ID, Response: true, RecursionAvailable: true, RecursionDesired: q.RecursionDesired},
 				Questions: q.Questions,
 			}
 			if question.Type == dnsmessage.TypeA {
 				reply.Answers = []dnsmessage.Resource{{
 					Header: dnsmessage.ResourceHeader{Name: question.Name, Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET, TTL: 10},
-					Body: &dnsmessage.AResource{A: [4]byte{192, 0, 2, 1}},
+					Body:   &dnsmessage.AResource{A: [4]byte{192, 0, 2, 1}},
 				}}
 			}
 			if question.Type == dnsmessage.TypeAAAA {
 				reply.Answers = []dnsmessage.Resource{{
 					Header: dnsmessage.ResourceHeader{Name: question.Name, Type: dnsmessage.TypeAAAA, Class: dnsmessage.ClassINET, TTL: 10},
-					Body: &dnsmessage.AAAAResource{AAAA: netip.MustParseAddr("2001:db8::1").As16()},
+					Body:   &dnsmessage.AAAAResource{AAAA: netip.MustParseAddr("2001:db8::1").As16()},
 				}}
 			}
 			if data, err := reply.Pack(); err == nil {
