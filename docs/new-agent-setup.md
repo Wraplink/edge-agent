@@ -265,18 +265,30 @@ Set `WRAPLINK_SHARED_ALLOCATIONS_ENABLED=true` in `.env.local` only during coord
 
 ## Gaming DNS resolver endpoint
 
-For an edge selected as a trusted Gaming resolver, configure the local origin DNS listener:
+Native HTTPS requires no reverse proxy on the edge. Configure a public DNS-only hostname pointing to the edge and obtain a trusted certificate for it (for example via ACME DNS-01). Store the PEM full chain and private key in a private directory `./tls` (never commit these files). Set the directory permissions to 0700 and private key to 0600. Alternatively set EDGE_ORIGIN_TLS_DIR in .env.local to an absolute certificate directory. Copy actual PEM files, not broken Certbot symlinks.
 
 ```yaml
 origin_dns:
   enabled: true
-  listen_address: "127.0.0.1:9092"
+  listen_address: "0.0.0.0:9092"
   token: "${DNS_ORIGIN_AGENT_TOKEN}"
   public_url: "${EDGE_ORIGIN_DNS_PUBLIC_URL}"
+  allowed_ips:
+    - "192.0.2.10"
+  tls:
+    enabled: true
+    cert_file: "/etc/edge-agent/tls/fullchain.pem"
+    key_file: "/etc/edge-agent/tls/privkey.pem"
 ```
 
-Set both variables in .env.local. Use a shared secret of at least 32 characters matching DNS Control and an HTTPS origin such as https://edge1.example.com. Expose only POST /api/v1/dns/resolve through a TLS reverse proxy, restrict source addresses to authorized DNS Control nodes, and keep the HTTP listener private. The public_url is diagnostic metadata, not automatic authorization to receive DNS Control credentials. Add the trusted HTTPS origin explicitly to DNS_GAMING_EDGE_URLS on DNS Control. Use local origin DNS resolution on these edges to avoid recursive delegation loops.
+Replace the example allowed IP with actual DNS Control egress addresses (IPv4, IPv6 or CIDR). Restrict TCP/9092 at the host firewall as well. Use a shared secret of at least 32 characters matching DNS Control. Set EDGE_ORIGIN_DNS_PUBLIC_URL to the trusted HTTPS origin, including port 9092, and explicitly configure the same URL in DNS_GAMING_EDGE_URLS on DNS Control. The public URL is diagnostic metadata only. Use independent local upstream resolvers.
 
+```bash
+docker compose --env-file .env.local -f docker-compose.yml -f docker-compose.tls.yml config --quiet
+docker compose --env-file .env.local -f docker-compose.yml -f docker-compose.tls.yml up -d --build
+```
+
+Renew both PEM files in the mounted directory; new TLS handshakes reload the certificate pair. A mismatched or unreadable pair fails the handshake, so coordinate file replacement. Verify the hostname and trust chain from an authorized DNS Control host using openssl s_client with -verify_return_error and -verify_hostname. Legacy HTTP deployments can omit the TLS overlay and retain their existing private listener and external TLS termination. Do not send bearer tokens over public plaintext HTTP.
 
 ## Gaming mode and global block policies
 
