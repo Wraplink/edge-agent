@@ -31,9 +31,9 @@ type AgentDiagnostics struct {
 
 type AgentHealthClient struct {
 	Diagnostics AgentDiagnostics
-	URL        string
-	Key        string
-	HTTPClient *http.Client
+	URL         string
+	Key         string
+	HTTPClient  *http.Client
 }
 
 func (c AgentHealthClient) post(ctx context.Context, path string, payload any) error {
