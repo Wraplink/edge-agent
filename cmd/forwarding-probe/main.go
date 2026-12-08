@@ -1,29 +1,29 @@
 package main
 
 import (
-	"context"
 	"bytes"
-	"net/http"
-	"net/url"
-	"strconv"
-	"strings"
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"net"
+	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/wraplink/edge-agent/internal/forwardingprobe"
 )
 
 type result struct {
-	Protocol string `json:"protocol"`
-	Status string `json:"status"`
-	LatencyMs *float64 `json:"latencyMs,omitempty"`
+	Protocol  string    `json:"protocol"`
+	Status    string    `json:"status"`
+	LatencyMs *float64  `json:"latencyMs,omitempty"`
 	CheckedAt time.Time `json:"checkedAt"`
-	Error string `json:"error,omitempty"`
+	Error     string    `json:"error,omitempty"`
 }
 
 func main() {
@@ -70,22 +70,34 @@ func run() int {
 	}
 	if *backend != "" {
 		reason := []rune(r.Error)
-		if len(reason) > 120 { reason = reason[:120] }
+		if len(reason) > 120 {
+			reason = reason[:120]
+		}
 		payload, err := json.Marshal(map[string]any{
 			"agentId": *agent, "targetIp": host, "protocol": r.Protocol,
 			"success": code == 0, "latencyMs": r.LatencyMs,
 			"checkedAt": r.CheckedAt, "failureReason": string(reason),
 		})
-		if err != nil { return 2 }
+		if err != nil {
+			return 2
+		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(*backend, "/")+"/api/v1/internal/network/agents/forwarding-health", bytes.NewReader(payload))
-		if err != nil { return 2 }
+		if err != nil {
+			return 2
+		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Forwarding-Monitor-Key", key)
-		client := &http.Client{Timeout: 10*time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		client := &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 		resp, err := client.Do(req)
-		if err != nil { fmt.Fprintln(os.Stderr, "report delivery failed"); return 2 }
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "report delivery failed")
+			return 2
+		}
 		resp.Body.Close()
-		if resp.StatusCode != http.StatusOK { fmt.Fprintln(os.Stderr, "report rejected:", resp.StatusCode); return 2 }
+		if resp.StatusCode != http.StatusOK {
+			fmt.Fprintln(os.Stderr, "report rejected:", resp.StatusCode)
+			return 2
+		}
 	}
 	return code
 }
