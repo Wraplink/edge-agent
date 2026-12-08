@@ -120,6 +120,8 @@ func (c Config) validateRouteEgress() error {
 }
 
 type SNIConfig struct {
+	GamingDynamic      bool          `yaml:"gaming_dynamic"`
+	GamingExcludedIPs  []string      `yaml:"gaming_excluded_ips"`
 	Enabled            bool          `yaml:"enabled"`
 	ListenAddresses    []string      `yaml:"listen_addresses"`
 	ListenAddress      string        `yaml:"listen_address"`
@@ -220,6 +222,14 @@ func (c BackendConfig) UsageKey() string {
 }
 
 func (c Config) Validate() error {
+	if c.Edge.SNI.GamingDynamic && !c.Edge.SNI.Enabled {
+		return fmt.Errorf("edge.sni.gaming_dynamic requires SNI enabled")
+	}
+	for _, address := range c.Edge.SNI.GamingExcludedIPs {
+		if _, err := netip.ParseAddr(address); err != nil {
+			return fmt.Errorf("invalid gaming excluded IP %q", address)
+		}
+	}
 	if c.Backend.RouteUsageEnabled && (c.Backend.UsageOutboxDir == "" || strings.TrimSpace(c.Backend.UsageIngestKey) == "" || c.Agent.Capacity.Route <= 0) {
 		return fmt.Errorf("Full Route usage requires backend.usage_outbox_dir, backend.usage_ingest_key, and positive agent route capacity")
 	}
