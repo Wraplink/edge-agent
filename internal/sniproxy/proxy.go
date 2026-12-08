@@ -49,6 +49,7 @@ type Proxy struct {
 	PersistUsage       func(SessionUsage) error
 	UsageInterval      time.Duration
 	Access             *Authorizer
+	BlockListTTL       time.Duration
 	GamingResolve      func(context.Context, string) (string, error)
 	DialTimeout        time.Duration
 	MaxConnections     int
@@ -75,7 +76,11 @@ func (p *Proxy) ReplaceBlockList(domains []string) {
 	}
 	p.mu.Lock()
 	p.blocked = next
-	p.blockListExpires = time.Now().Add(45 * time.Second)
+	ttl := p.BlockListTTL
+	if ttl <= 0 {
+		ttl = 45 * time.Second
+	}
+	p.blockListExpires = time.Now().Add(ttl)
 	var closeList []net.Conn
 	for name, sessions := range p.sessions {
 		if p.blockedLocked(name) {
