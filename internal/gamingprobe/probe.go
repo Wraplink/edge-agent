@@ -2,6 +2,7 @@ package gamingprobe
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"io"
 	"net"
@@ -18,7 +19,7 @@ func DNS(ctx context.Context, resolver, domain string, expected []netip.Addr, ti
 	}
 	host, port, err := net.SplitHostPort(resolver)
 	if err != nil || net.ParseIP(host) == nil || port != "53" {
-		return fmt.Errorf("resolver must be an IP on port 53")
+		return fmt.Errorf("resolver must be an IP with a port")
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -36,7 +37,12 @@ func DNS(ctx context.Context, resolver, domain string, expected []netip.Addr, ti
 		}
 		want[ip.Unmap()] = true
 	}
+	seen := make(map[netip.Addr]bool)
 	for _, ip := range got {
+		if seen[ip.Unmap()] {
+			continue
+		}
+		seen[ip.Unmap()] = true
 		if !want[ip.Unmap()] {
 			return fmt.Errorf("unexpected DNS address")
 		}
@@ -53,8 +59,12 @@ func SNI(ctx context.Context, edge netip.Addr, domain, expectedBody string, time
 	if !edge.IsValid() || domain == "" || strings.ContainsAny(domain, "/:@?#") || expectedBody == "" || len(expectedBody) > 4096 || timeout <= 0 {
 		return fmt.Errorf("invalid SNI probe configuration")
 	}
-	tr := &http.Transport{DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, network, net.JoinHostPort(edge.String(), "443"))
+	return checkHTTPS(ctx, net.JoinHostPort(edge.String(), "443"), domain, expectedBody, timeout, nil)
+}
+
+func checkHTTPS(ctx context.Context, address, domain, expectedBody string, timeout time.Duration, tlsConfig *tls.Config) error {
+	tr := &http.Transport{TLSClientConfig: tlsConfig, DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, address)
 	}}
 	defer tr.CloseIdleConnections()
 	client := &http.Client{Transport: tr, Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error {
