@@ -23,7 +23,15 @@ type Config struct {
 	OriginDNS   OriginDNSConfig   `yaml:"origin_dns"`
 }
 
+type OriginDNSTLSConfig struct {
+	Enabled  bool   `yaml:"enabled"`
+	CertFile string `yaml:"cert_file"`
+	KeyFile  string `yaml:"key_file"`
+}
+
 type OriginDNSConfig struct {
+	TLS           OriginDNSTLSConfig `yaml:"tls"`
+	AllowedIPs    []string           `yaml:"allowed_ips"`
 	PublicURL     string `yaml:"public_url"`
 	Enabled       bool   `yaml:"enabled"`
 	ListenAddress string `yaml:"listen_address"`
@@ -260,6 +268,9 @@ func (c Config) Validate() error {
 		}
 	}
 	if c.OriginDNS.Enabled {
+		if c.OriginDNS.TLS.Enabled && (c.OriginDNS.TLS.CertFile == "" || c.OriginDNS.TLS.KeyFile == "") {
+			return fmt.Errorf("origin_dns.tls requires cert_file and key_file")
+		}
 		if len(c.OriginDNS.Token) < 32 {
 			return fmt.Errorf("origin_dns.token must be at least 32 characters")
 		}
