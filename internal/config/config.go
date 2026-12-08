@@ -120,6 +120,7 @@ func (c Config) validateRouteEgress() error {
 }
 
 type SNIConfig struct {
+	BlockListTTL       time.Duration `yaml:"block_list_ttl"`
 	GamingDynamic      bool          `yaml:"gaming_dynamic"`
 	GamingExcludedIPs  []string      `yaml:"gaming_excluded_ips"`
 	Enabled            bool          `yaml:"enabled"`
@@ -164,6 +165,16 @@ func Load(filename string) (Config, error) {
 		return Config{}, fmt.Errorf("parse config %q: %w", filename, err)
 	}
 
+	if value := strings.TrimSpace(os.Getenv("EDGE_SNI_BLOCK_LIST_TTL")); value != "" {
+		ttl, err := time.ParseDuration(value)
+		if err != nil || ttl <= 0 {
+			return Config{}, fmt.Errorf("invalid EDGE_SNI_BLOCK_LIST_TTL %q", value)
+		}
+		cfg.Edge.SNI.BlockListTTL = ttl
+	}
+	if cfg.Edge.SNI.BlockListTTL == 0 {
+		cfg.Edge.SNI.BlockListTTL = 45 * time.Second
+	}
 	cfg.DNSControl.URL = strings.TrimRight(strings.TrimSpace(cfg.DNSControl.URL), "/")
 	cfg.Backend.URL = strings.TrimRight(strings.TrimSpace(cfg.Backend.URL), "/")
 	cfg.Backend.UsageOutboxDir = strings.TrimSpace(cfg.Backend.UsageOutboxDir)
@@ -222,6 +233,12 @@ func (c BackendConfig) UsageKey() string {
 }
 
 func (c Config) Validate() error {
+	if c.Edge.SNI.BlockListTTL < 0 {
+		return fmt.Errorf("edge.sni.block_list_ttl must be positive")
+	}
+	if c.Edge.SNI.GamingDynamic && c.Edge.SNI.BlockListTTL > 0 && c.Edge.SNI.BlockListTTL <= c.Agent.Interval {
+		return fmt.Errorf("edge.sni.block_list_ttl must exceed agent.interval")
+	}
 	if c.Edge.SNI.GamingDynamic && !c.Edge.SNI.Enabled {
 		return fmt.Errorf("edge.sni.gaming_dynamic requires SNI enabled")
 	}
