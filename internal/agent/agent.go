@@ -482,6 +482,13 @@ func (a *Agent) sendHeartbeat(ctx context.Context) error {
 		return err
 	}
 
+	// Apply the complete policy before refreshing access grants.
+	if forwarder, ok := a.sniForwarder.(interface{ ReplaceBlockList([]string) }); ok {
+		if response.BlockedDomains != nil {
+			forwarder.ReplaceBlockList(response.BlockedDomains)
+		}
+	}
+
 	var reconcileErrs []error
 
 	if !response.EntitlementEnforced {
