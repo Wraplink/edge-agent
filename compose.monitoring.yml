@@ -1,0 +1,25 @@
+services:
+  forwarding-monitor:
+    build:
+      context: .
+      target: monitoring
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      WRAPLINK_FORWARDING_MONITOR_KEY: ${WRAPLINK_FORWARDING_MONITOR_KEY:?required}
+      MONITOR_AGENT_ID: ${MONITOR_AGENT_ID:?required}
+      MONITOR_ADDRESS: ${MONITOR_ADDRESS:?controlled echo route required}
+      MONITOR_BACKEND: ${MONITOR_BACKEND:?HTTPS backend URL required}
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        while true; do
+          for protocol in tcp udp; do
+            /forwarding-probe -agent "$$MONITOR_AGENT_ID" -address "$$MONITOR_ADDRESS" -protocol "$$protocol" -backend "$$MONITOR_BACKEND" -timeout 5s || echo "Probe or report failed: $$protocol" >&2
+          done
+          sleep 30
+        done
