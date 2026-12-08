@@ -1,8 +1,10 @@
 package origindns
 
 import (
+	"context"
 	"net/netip"
 	"testing"
+	"time"
 )
 
 func TestGamingDestinationSecurity(t *testing.T) {
@@ -66,5 +68,32 @@ func TestGamingHostnameValidation(t *testing.T) {
 				t.Fatalf("validGamingName = %t, want %t", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestGamingCacheHitAndRevalidation(t *testing.T) {
+	address := netip.MustParseAddr("1.1.1.1")
+	r := GamingResolver{
+		Upstreams: []string{"127.0.0.2:53"},
+		cache: map[string]gamingCacheEntry{
+			"example.com": {address: address, expires: time.Now().Add(time.Minute)},
+		},
+	}
+	// A valid independent upstream is required even for cached lookups.
+	r.Upstreams = []string{"1.1.1.1:53"}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	got, err := r.Resolve(ctx, "EXAMPLE.COM.")
+	if err != nil || got != "1.1.1.1:443" {
+		t.Fatalf("cache hit = %q, %v", got, err)
+	}
+	r.Excluded = []netip.Addr{address}
+	if got, err := r.Resolve(ctx, "example.com"); err == nil || got != "" {
+		t.Fatalf("excluded cached address returned: %q, %v", got, err)
+	}
+	r.Excluded = nil
+	r.cache["example.com"] = gamingCacheEntry{address: address, expires: time.Now().Add(-time.Second)}
+	if got, err := r.Resolve(ctx, "example.com"); err == nil || got != "" {
+		t.Fatalf("expired cached address returned: %q, %v", got, err)
 	}
 }
