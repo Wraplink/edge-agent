@@ -16,6 +16,7 @@ services:
       - NET_ADMIN
       - NET_RAW
 
+    # Includes optional EDGE_SNI_BLOCK_LIST_TTL; preserve existing .env.local files.
     env_file:
       - .env.local
     volumes:
