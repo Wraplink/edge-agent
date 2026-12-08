@@ -20,13 +20,14 @@ func main() {
 }
 
 func run() int {
-	kind := flag.String("kind", "", "dns or sni")
+	kind := flag.String("kind", "", "gaming_dns, developer_dns, origin_dns or sni")
 	domain := flag.String("domain", "", "controlled probe hostname")
 	resolver := flag.String("resolver", "", "DNS resolver IP:53")
 	addresses := flag.String("expected-ips", "", "comma-separated expected DNS addresses")
 	edge := flag.String("edge", "", "SNI edge IP")
 	body := flag.String("expected-body", "", "expected HTTPS response")
-	timeout := flag.Duration("timeout", 5*time.Second, "probe timeout")
+	origin := flag.String("origin", "", "native HTTPS origin resolver URL")
+	timeout := flag.Duration("timeout", 8*time.Second, "probe timeout")
 	flag.Parse()
 	if *domain == "" || *timeout <= 0 || *timeout > 30*time.Second {
 		fmt.Fprintln(os.Stderr, "invalid domain or timeout")
@@ -36,7 +37,7 @@ func run() int {
 	defer stop()
 	var check func() error
 	switch *kind {
-	case "dns":
+	case "gaming_dns", "developer_dns":
 		var expected []netip.Addr
 		for _, raw := range strings.Split(*addresses, ",") {
 			ip, err := netip.ParseAddr(strings.TrimSpace(raw))
@@ -47,6 +48,14 @@ func run() int {
 			expected = append(expected, ip)
 		}
 		check = func() error { return gamingprobe.DNS(ctx, *resolver, *domain, expected, *timeout) }
+	case "origin_dns":
+		ip, err := netip.ParseAddr(strings.TrimSpace(*addresses))
+		token := os.Getenv("DNS_ORIGIN_AGENT_TOKEN")
+		if err != nil || len(token) < 32 || *origin == "" {
+			fmt.Fprintln(os.Stderr, "invalid origin URL, token or expected IP")
+			return 2
+		}
+		check = func() error { return gamingprobe.OriginDNS(ctx, *origin, token, *domain, ip, *timeout) }
 	case "sni":
 		ip, err := netip.ParseAddr(*edge)
 		if err != nil || *body == "" {
@@ -55,7 +64,7 @@ func run() int {
 		}
 		check = func() error { return gamingprobe.SNI(ctx, ip, *domain, *body, *timeout) }
 	default:
-		fmt.Fprintln(os.Stderr, "kind must be dns or sni")
+		fmt.Fprintln(os.Stderr, "kind must be gaming_dns, developer_dns, origin_dns or sni")
 		return 2
 	}
 	start := time.Now()
