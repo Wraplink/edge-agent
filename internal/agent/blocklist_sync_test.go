@@ -25,9 +25,9 @@ func (f *blockListForwarder) ReplaceBlockList(domains []string) {
 
 func TestHeartbeatSynchronizesBlockList(t *testing.T) {
 	responses := []string{
-		`{"ok":true,"registered":true,"blocked_domains":["blocked.example"]}`,
-		`{"ok":true,"registered":true}`,
-		`{"ok":true,"registered":true,"blocked_domains":[]}`,
+		`{"ok":true,"registered":true,"entitlement_enforced":true,"blocked_domains":["blocked.example"]}`,
+		`{"ok":true,"registered":true,"entitlement_enforced":true}`,
+		`{"ok":true,"registered":true,"entitlement_enforced":true,"blocked_domains":[]}`,
 	}
 	index := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
