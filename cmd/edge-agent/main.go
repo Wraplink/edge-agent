@@ -56,11 +56,12 @@ func main() {
 		log.Fatal("no advertised edge.addresses match the configured SNI listeners")
 	}
 	dnsClient.SetDiagnostics(client.Diagnostics{
-		OriginDNSURL:     cfg.OriginDNS.PublicURL,
-		AdvertisedIPs:    cfg.Edge.Addresses,
-		UpstreamDNS:      cfg.Edge.UpstreamDNS,
-		SNIEnabled:       cfg.Edge.SNI.Enabled,
-		SNIListenAddress: strings.Join(bindAddresses, ", "),
+		OriginDNSURL:         cfg.OriginDNS.PublicURL,
+		AdvertisedIPs:        cfg.Edge.Addresses,
+		UpstreamDNS:          cfg.Edge.UpstreamDNS,
+		SNIEnabled:           cfg.Edge.SNI.Enabled,
+		GamingDynamicEnabled: cfg.Edge.SNI.Enabled && cfg.Edge.SNI.GamingDynamic,
+		SNIListenAddress:     strings.Join(bindAddresses, ", "),
 	})
 	sniAllocator := allocator.NewSNI(sniAddresses, cfg.Backend.RoutePublicIPs)
 	routeAllocator := allocator.NewRoute(cfg.Edge.Addresses)
