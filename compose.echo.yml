@@ -1,0 +1,15 @@
+services:
+  forwarding-echo:
+    build:
+      context: .
+      target: monitoring
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    entrypoint: ["/forwarding-echo"]
+    command: ["-listen", "0.0.0.0:19090", "-allow", "${ECHO_ALLOWED_SOURCES:?set actual forwarding source IPs}"]
+    ports:
+      - "${ECHO_BIND_IP:?set dedicated echo host bind IP}:19090:19090/tcp"
+      - "${ECHO_BIND_IP:?set dedicated echo host bind IP}:19090:19090/udp"
