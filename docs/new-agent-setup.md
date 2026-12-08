@@ -262,3 +262,17 @@ addresses with `ss -lntp 'sport = :443'`.
 ## Optional shared allocation mode
 
 Set `WRAPLINK_SHARED_ALLOCATIONS_ENABLED=true` in `.env.local` only during coordinated migration. Configure the backend HTTPS URL, `NETWORK_CONTROL_KEY` and individual `WRAPLINK_SESSION_AGENT_TOKEN` even for SNI-only agents and when disconnect polling is disabled. Existing DNS registration and entitlement synchronization remain in use; lease poll, report and renewal move to backend. Recreate the container and verify the shared backend allocation lifecycle startup log. See [platform migration](https://github.com/Wraplink/platform/blob/main/docs/shared-allocations-migration.md).
+
+## Gaming DNS resolver endpoint
+
+For an edge selected as a trusted Gaming resolver, configure the local origin DNS listener:
+
+```yaml
+origin_dns:
+  enabled: true
+  listen_address: "127.0.0.1:9092"
+  token: "${DNS_ORIGIN_AGENT_TOKEN}"
+  public_url: "${EDGE_ORIGIN_DNS_PUBLIC_URL}"
+```
+
+Set both variables in .env.local. Use a shared secret of at least 32 characters matching DNS Control and an HTTPS origin such as https://edge1.example.com. Expose only POST /api/v1/dns/resolve through a TLS reverse proxy, restrict source addresses to authorized DNS Control nodes, and keep the HTTP listener private. The public_url is diagnostic metadata, not automatic authorization to receive DNS Control credentials. Add the trusted HTTPS origin explicitly to DNS_GAMING_EDGE_URLS on DNS Control. Use local origin DNS resolution on these edges to avoid recursive delegation loops.
