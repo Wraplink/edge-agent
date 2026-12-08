@@ -55,7 +55,7 @@ func main() {
 		log.Fatal("no advertised edge.addresses match the configured SNI listeners")
 	}
 	dnsClient.SetDiagnostics(client.Diagnostics{
-		OriginDNSURL: cfg.OriginDNS.PublicURL,
+		OriginDNSURL:     cfg.OriginDNS.PublicURL,
 		AdvertisedIPs:    cfg.Edge.Addresses,
 		UpstreamDNS:      cfg.Edge.UpstreamDNS,
 		SNIEnabled:       cfg.Edge.SNI.Enabled,
