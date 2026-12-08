@@ -59,10 +59,10 @@ func TestBlockListRevokesMatchingSessions(t *testing.T) {
 		"api.blocked.example": {blocked: {}},
 		"allowed.example":     {allowed: {}},
 	}}
-	p.ReplaceBlockList([]string{"blocked.example"})
 	if err := blockedPeer.SetWriteDeadline(time.Now().Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
+	p.ReplaceBlockList([]string{"blocked.example"})
 	if _, err := blockedPeer.Write([]byte("x")); err != io.ErrClosedPipe {
 		t.Fatalf("expected closed blocked session, got %v", err)
 	}
