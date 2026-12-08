@@ -10,7 +10,7 @@ type Capacity struct {
 }
 
 type Diagnostics struct {
-	OriginDNSURL string `json:"origin_dns_url,omitempty"`
+	OriginDNSURL     string `json:"origin_dns_url,omitempty"`
 	AdvertisedIPs    []string `json:"advertised_ips,omitempty"`
 	UpstreamDNS      []string `json:"upstream_dns,omitempty"`
 	SNIEnabled       bool     `json:"sni_enabled"`
