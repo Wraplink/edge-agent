@@ -54,12 +54,53 @@ type Proxy struct {
 	MaxConnections     int
 	ClientHelloTimeout time.Duration
 	mu                 sync.RWMutex
+	blocked            map[string]struct{}
 	targets            map[string]string
 	sessions           map[string]map[net.Conn]struct{}
 	active             map[net.Conn]struct{}
 	sessionIDs         map[string]net.Conn
 	sessionUpstreams   map[string]net.Conn
 	sessionDetails     map[string]ActiveSession
+}
+
+// ReplaceBlockList atomically replaces the global suffix block list.
+func (p *Proxy) ReplaceBlockList(domains []string) {
+	next := make(map[string]struct{}, len(domains))
+	for _, name := range domains {
+		name = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(name)), ".")
+		if name != "" {
+			next[name] = struct{}{}
+		}
+	}
+	p.mu.Lock()
+	p.blocked = next
+	var closeList []net.Conn
+	for name, sessions := range p.sessions {
+		if p.blockedLocked(name) {
+			for conn := range sessions {
+				closeList = append(closeList, conn)
+			}
+		}
+	}
+	p.mu.Unlock()
+	for _, conn := range closeList {
+		_ = conn.Close()
+	}
+}
+
+// blockedLocked requires the proxy mutex to be held.
+func (p *Proxy) blockedLocked(name string) bool {
+	name = strings.TrimSuffix(strings.ToLower(name), ".")
+	for {
+		if _, ok := p.blocked[name]; ok {
+			return true
+		}
+		i := strings.IndexByte(name, '.')
+		if i < 0 {
+			return false
+		}
+		name = name[i+1:]
+	}
 }
 
 // ActiveSessions returns a consistent snapshot of established SNI streams.
@@ -292,7 +333,11 @@ func (p *Proxy) handle(ctx context.Context, raw net.Conn) {
 	}
 	p.mu.RLock()
 	target := p.targets[serverName]
+	blocked := p.blockedLocked(serverName)
 	p.mu.RUnlock()
+	if blocked {
+		return
+	}
 	dynamic := target == ""
 	if dynamic {
 		if p.GamingResolve == nil || !p.Access.GamingAllowed(host) {
@@ -306,6 +351,9 @@ func (p *Proxy) handle(ctx context.Context, raw net.Conn) {
 		}
 	}
 	validTarget := func(current string) bool {
+		if p.blockedLocked(serverName) {
+			return false
+		}
 		if dynamic {
 			return current == "" && p.Access.GamingAllowed(host)
 		}
