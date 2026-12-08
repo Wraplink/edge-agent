@@ -214,6 +214,7 @@ func main() {
 			log.Printf("SNI listener started address=%s", listener.Addr())
 		}
 		proxy := &sniproxy.Proxy{
+			BlockListTTL:       cfg.Edge.SNI.BlockListTTL,
 			Access:             authorizer,
 			MaxConnections:     cfg.Edge.SNI.MaxConnections,
 			ClientHelloTimeout: cfg.Edge.SNI.ClientHelloTimeout,
