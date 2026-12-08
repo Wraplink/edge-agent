@@ -85,7 +85,7 @@ docker compose -f docker-compose.yml ps
 docker compose -f docker-compose.yml logs --tail=100 -f edge-agent
 ```
 
-This container uses host networking and `NET_ADMIN`/`NET_RAW` privileges. Verify that port 443 is free first (`ss -lntp | grep ':443 '`). The container runs as UID 10001:10001; confirm required host networking capabilities and nftables access are actually available before enabling routing.
+This container uses host networking and `NET_ADMIN`/`NET_RAW` privileges. Verify that port 443 is free first (`ss -lntp | grep ':443 '`). The supplied Compose file overrides the image user to UID 0:0; confirm required host networking capabilities and nftables access are actually available before enabling routing.
 
 ## 5. Verify
 
@@ -163,10 +163,7 @@ origin_dns:
   token: "${DNS_ORIGIN_AGENT_TOKEN}"
 ```
 
-The listener is plain HTTP; keep it bound to loopback and publish only
-through an authenticated TLS reverse proxy restricted to the DNS Control
-source IP. The proxy must preserve the `Authorization` header. Do not
-publish `9092:9092` or open TCP/9092 in the public firewall.
+This example is the legacy private HTTP listener. For direct HTTPS without a reverse proxy, follow the Gaming DNS resolver endpoint section below. Keep plaintext HTTP private.
 
 Set `edge.upstream_dns` to **independent public or trusted recursive
 resolvers**, never the WrapLink DNS Control service. Origin DNS currently
@@ -217,8 +214,7 @@ a failure of the delegation mechanism.
 
 Roll back by restoring `edge.origin_dns_mode: local` on SNI agents,
 disabling `dns.origin_agent_url` in DNS Control, and recreating the
-services. Keep all options disabled on production until both PRs pass CI
-and an end-to-end test.
+services. Verify the selected deployment end-to-end before enabling production traffic.
 
 **Secrets:** `DNS_ORIGIN_AGENT_TOKEN` is distinct from
 `DNS_CONTROL_AGENT_TOKEN`, `DNS_CONTROL_API_TOKEN`,
@@ -289,6 +285,91 @@ docker compose --env-file .env.local -f docker-compose.yml -f docker-compose.tls
 ```
 
 Renew both PEM files in the mounted directory; new TLS handshakes reload the certificate pair. A mismatched or unreadable pair fails the handshake, so coordinate file replacement. Verify the hostname and trust chain from an authorized DNS Control host using openssl s_client with -verify_return_error and -verify_hostname. Legacy HTTP deployments can omit the TLS overlay and retain their existing private listener and external TLS termination. Do not send bearer tokens over public plaintext HTTP.
+
+
+### Cloudflare DNS-01 certificate setup (Debian 13)
+
+Run on the edge host. The example hostname is `edge-eu-02-resolver.wraplink.ir`; substitute your own hostname and addresses.
+
+1. In Cloudflare DNS, create a DNS-only (gray cloud) A record pointing to the edge public IPv4. Add an AAAA record only if the endpoint is reachable over IPv6 and its firewall is configured. Do not proxy port 9092 through Cloudflare.
+2. In Cloudflare API Tokens, create a token restricted to the relevant zone, with Zone / DNS / Edit and Zone / Zone / Read. Do not use the global API key.
+3. Install Certbot and its Cloudflare plugin:
+
+```bash
+sudo apt update
+sudo apt install -y certbot python3-certbot-dns-cloudflare
+sudo install -d -m 700 /etc/letsencrypt
+sudo test -e /etc/letsencrypt/cloudflare.ini || sudo install -m 600 /dev/null /etc/letsencrypt/cloudflare.ini
+sudo chmod 600 /etc/letsencrypt/cloudflare.ini
+sudoedit /etc/letsencrypt/cloudflare.ini
+```
+
+For a new credentials file, enter the following (do not overwrite an existing working credentials file with the install command):
+
+```ini
+dns_cloudflare_api_token = YOUR_CLOUDFLARE_API_TOKEN
+```
+
+```bash
+sudo certbot certonly --dns-cloudflare \
+  --dns-cloudflare-credentials /etc/letsencrypt/cloudflare.ini \
+  --dns-cloudflare-propagation-seconds 60 \
+  -d edge-eu-02-resolver.wraplink.ir \
+  --agree-tos --no-eff-email -m admin@example.com
+```
+
+Replace the email with your real administrative address. DNS-01 does not require inbound TCP/80 or an Nginx server. Use the Let's Encrypt certificate, not a Cloudflare Origin CA certificate, for direct clients using the normal public trust store.
+
+### Install and renew the certificate
+
+Use an external private directory to avoid committing PEM files. The supplied Compose file runs as root; if you override its user, grant that user narrowly scoped read access.
+
+```bash
+sudo install -d -m 700 /etc/wraplink/edge-origin-tls
+sudo install -d -m 755 /etc/letsencrypt/renewal-hooks/deploy
+sudo tee /etc/letsencrypt/renewal-hooks/deploy/wraplink-edge-origin.sh >/dev/null <<'EOF'
+#!/bin/sh
+set -eu
+lineage=/etc/letsencrypt/live/edge-eu-02-resolver.wraplink.ir
+[ "${RENEWED_LINEAGE:-}" = "$lineage" ] || exit 0
+dest=/etc/wraplink/edge-origin-tls
+install -m 644 "$lineage/fullchain.pem" "$dest/fullchain.pem.new"
+install -m 600 "$lineage/privkey.pem" "$dest/privkey.pem.new"
+mv -f "$dest/fullchain.pem.new" "$dest/fullchain.pem"
+mv -f "$dest/privkey.pem.new" "$dest/privkey.pem"
+EOF
+sudo chmod 700 /etc/letsencrypt/renewal-hooks/deploy/wraplink-edge-origin.sh
+sudo env RENEWED_LINEAGE=/etc/letsencrypt/live/edge-eu-02-resolver.wraplink.ir \
+  /etc/letsencrypt/renewal-hooks/deploy/wraplink-edge-origin.sh
+sudo systemctl enable --now certbot.timer
+sudo certbot renew --dry-run
+```
+
+Adjust the lineage if Certbot reports a different certificate name. The hook copies real PEM files and replaces each file separately; a handshake during the brief replacement window can fail. The agent reloads the pair on new handshakes. The dry run verifies ACME renewal, not the deploy hook; the manual invocation above verifies the copy operation.
+
+Add to the private `.env.local`:
+
+```dotenv
+EDGE_ORIGIN_TLS_DIR=/etc/wraplink/edge-origin-tls
+EDGE_ORIGIN_DNS_PUBLIC_URL=https://edge-eu-02-resolver.wraplink.ir:9092
+DNS_ORIGIN_AGENT_TOKEN=<shared-secret-at-least-32-characters>
+```
+
+Use the native TLS YAML and Compose overlay above. Retain the overlay on subsequent recreations. Restrict inbound TCP/9092 (both address families) to the actual DNS Control egress addresses at the provider/host firewall and in `origin_dns.allowed_ips`. Keep TCP/443 available for authorized SNI clients. Never print the complete interpolated Compose configuration or commit credentials.
+
+From the authorized DNS Control host:
+
+```bash
+openssl s_client -connect edge-eu-02-resolver.wraplink.ir:9092 \
+  -servername edge-eu-02-resolver.wraplink.ir \
+  -verify_hostname edge-eu-02-resolver.wraplink.ir \
+  -verify_return_error -brief </dev/null
+curl -4 -sS --noproxy '*' --connect-timeout 5 --max-time 10 \
+  -o /dev/null -w 'HTTP status: %{http_code}\n' \
+  -X POST https://edge-eu-02-resolver.wraplink.ir:9092/api/v1/dns/resolve
+```
+
+Expect certificate verification success and HTTP 401 without a token. HTTP 403 indicates source authorization failure. Neither test alone proves authenticated DNS resolution; test Gaming A/AAAA queries from an entitled client after configuring the platform. See the [platform HTTPS guide](https://github.com/Wraplink/platform/blob/main/docs/control-api-https.md#cloudflare-dns-01-for-edge-origin-resolvers).
 
 ## Gaming mode and global block policies
 
