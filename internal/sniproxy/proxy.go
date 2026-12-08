@@ -55,6 +55,7 @@ type Proxy struct {
 	ClientHelloTimeout time.Duration
 	mu                 sync.RWMutex
 	blocked            map[string]struct{}
+	blockListExpires   time.Time
 	targets            map[string]string
 	sessions           map[string]map[net.Conn]struct{}
 	active             map[net.Conn]struct{}
@@ -74,6 +75,7 @@ func (p *Proxy) ReplaceBlockList(domains []string) {
 	}
 	p.mu.Lock()
 	p.blocked = next
+	p.blockListExpires = time.Now().Add(45 * time.Second)
 	var closeList []net.Conn
 	for name, sessions := range p.sessions {
 		if p.blockedLocked(name) {
@@ -90,6 +92,10 @@ func (p *Proxy) ReplaceBlockList(domains []string) {
 
 // blockedLocked requires the proxy mutex to be held.
 func (p *Proxy) blockedLocked(name string) bool {
+	// Dynamic Gaming forwarding requires a fresh authenticated policy snapshot.
+	if p.GamingResolve != nil && !time.Now().Before(p.blockListExpires) {
+		return true
+	}
 	name = strings.TrimSuffix(strings.ToLower(name), ".")
 	for {
 		if _, ok := p.blocked[name]; ok {
