@@ -41,7 +41,7 @@ type SessionEndObserver func(string)
 type UsageObserver func(SessionUsage)
 
 // Proxy forwards TLS streams based on the client's SNI without decrypting TLS.
-// Only explicitly registered destinations are routable.
+// Dynamic destinations require explicit gaming authorization and a configured resolver.
 type Proxy struct {
 	OnUsage            UsageObserver
 	OnSessionStart     SessionStartObserver
@@ -49,6 +49,7 @@ type Proxy struct {
 	PersistUsage       func(SessionUsage) error
 	UsageInterval      time.Duration
 	Access             *Authorizer
+	GamingResolve      func(context.Context, string) (string, error)
 	DialTimeout        time.Duration
 	MaxConnections     int
 	ClientHelloTimeout time.Duration
@@ -292,11 +293,26 @@ func (p *Proxy) handle(ctx context.Context, raw net.Conn) {
 	p.mu.RLock()
 	target := p.targets[serverName]
 	p.mu.RUnlock()
-	if target == "" || !p.Access.Allowed(host) {
-		return
+	dynamic := target == ""
+	if dynamic {
+		if p.GamingResolve == nil || !p.Access.GamingAllowed(host) {
+			return
+		}
+		resolveCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		target, err = p.GamingResolve(resolveCtx, serverName)
+		cancel()
+		if err != nil || target == "" {
+			return
+		}
+	}
+	validTarget := func(current string) bool {
+		if dynamic {
+			return current == "" && p.Access.GamingAllowed(host)
+		}
+		return current == target && p.Access.Allowed(host)
 	}
 	p.mu.Lock()
-	if p.targets[serverName] != target || !p.Access.Allowed(host) {
+	if !validTarget(p.targets[serverName]) {
 		p.mu.Unlock()
 		return
 	}
@@ -325,6 +341,12 @@ func (p *Proxy) handle(ctx context.Context, raw net.Conn) {
 		return
 	}
 	defer upstream.Close()
+	p.mu.RLock()
+	stillAllowed := validTarget(p.targets[serverName])
+	p.mu.RUnlock()
+	if !stillAllowed {
+		return
+	}
 	// Register only after the upstream connection succeeds. Random identifiers
 	// are scoped to this process and cannot be selected by a remote client.
 	var randomID [16]byte
@@ -455,7 +477,7 @@ func (p *Proxy) handle(ctx context.Context, raw net.Conn) {
 				p.mu.RLock()
 				currentTarget := p.targets[serverName]
 				p.mu.RUnlock()
-				if !p.Access.Allowed(host) || currentTarget != target {
+				if !validTarget(currentTarget) {
 					_ = raw.Close()
 					_ = upstream.Close()
 					return
