@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"net/url"
 	"os"
 	"regexp"
 	"sort"
@@ -23,6 +24,7 @@ type Config struct {
 }
 
 type OriginDNSConfig struct {
+	PublicURL string `yaml:"public_url"`
 	Enabled       bool   `yaml:"enabled"`
 	ListenAddress string `yaml:"listen_address"`
 	Token         string `yaml:"token"`
@@ -223,6 +225,12 @@ func (c Config) Validate() error {
 	}
 	if c.Backend.UsageOutboxDir != "" && (c.Backend.URL == "" || c.Backend.UsageKey() == "") {
 		return fmt.Errorf("backend.url and a usage ingestion key are required when usage_outbox_dir is configured")
+	}
+	if c.OriginDNS.PublicURL != "" {
+		u, err := url.Parse(c.OriginDNS.PublicURL)
+		if !c.OriginDNS.Enabled || err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+			return fmt.Errorf("origin_dns.public_url requires enabled origin DNS and an HTTPS origin")
+		}
 	}
 	if c.OriginDNS.Enabled {
 		if len(c.OriginDNS.Token) < 32 {
