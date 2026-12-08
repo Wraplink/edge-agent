@@ -21,6 +21,10 @@ func DNS(ctx context.Context, resolver, domain string, expected []netip.Addr, ti
 	if err != nil || net.ParseIP(host) == nil || port != "53" {
 		return fmt.Errorf("resolver must be an IP with a port")
 	}
+	return checkDNS(ctx, resolver, domain, expected, timeout)
+}
+
+func checkDNS(ctx context.Context, resolver, domain string, expected []netip.Addr, timeout time.Duration) error {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	r := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
