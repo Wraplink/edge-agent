@@ -101,7 +101,15 @@ func main() {
 	}
 
 	if cfg.Backend.URL != "" && cfg.Backend.ControlKey != "" {
-		service.SetBackendHealth(inventory.AgentHealthClient{URL: cfg.Backend.URL, Key: cfg.Backend.ControlKey})
+		service.SetBackendHealth(inventory.AgentHealthClient{
+			URL: cfg.Backend.URL,
+			Key: cfg.Backend.ControlKey,
+			Diagnostics: inventory.AgentDiagnostics{
+				AdvertisedIPs:        cfg.Edge.Addresses,
+				SNIEnabled:           cfg.Edge.SNI.Enabled,
+				GamingDynamicEnabled: cfg.Edge.SNI.Enabled && cfg.Edge.SNI.GamingDynamic,
+			},
+		})
 		service.SetRouteInventory(inventory.Client{URL: cfg.Backend.URL, Key: cfg.Backend.ControlKey}, cfg.Backend.RoutePublicIPs)
 	}
 	service.SetUpstreamDNS(cfg.Edge.UpstreamDNS)
