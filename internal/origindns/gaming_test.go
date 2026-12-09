@@ -97,3 +97,34 @@ func TestGamingCacheHitAndRevalidation(t *testing.T) {
 		t.Fatalf("expired cached address returned: %q, %v", got, err)
 	}
 }
+
+func TestGamingCandidateCacheRevalidation(t *testing.T) {
+	v4 := netip.MustParseAddr("1.1.1.1")
+	v6 := netip.MustParseAddr("2606:4700::1111")
+	r := GamingResolver{
+		Upstreams: []string{"1.1.1.1:53"},
+		candidateCache: map[string]gamingCandidateEntry{
+			"example.com": {addresses: []netip.Addr{v4, v6}, expires: time.Now().Add(time.Minute)},
+		},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	got, err := r.ResolveCandidates(ctx, "EXAMPLE.COM.")
+	if err != nil || len(got) != 2 || got[0] != "1.1.1.1:443" || got[1] != "[2606:4700::1111]:443" {
+		t.Fatalf("candidate cache = %v, %v", got, err)
+	}
+	r.Excluded = []netip.Addr{v4}
+	got, err = r.ResolveCandidates(ctx, "example.com")
+	if err != nil || len(got) != 1 || got[0] != "[2606:4700::1111]:443" {
+		t.Fatalf("revalidated cache = %v, %v", got, err)
+	}
+	r.Excluded = []netip.Addr{v4, v6}
+	if got, err := r.ResolveCandidates(ctx, "example.com"); err == nil || len(got) != 0 {
+		t.Fatalf("excluded candidates returned: %v, %v", got, err)
+	}
+	r.Excluded = nil
+	r.candidateCache["example.com"] = gamingCandidateEntry{addresses: []netip.Addr{v4}, expires: time.Now().Add(-time.Second)}
+	if got, err := r.ResolveCandidates(ctx, "example.com"); err == nil || len(got) != 0 {
+		t.Fatalf("expired candidates returned: %v, %v", got, err)
+	}
+}
