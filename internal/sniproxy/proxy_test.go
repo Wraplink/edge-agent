@@ -155,7 +155,7 @@ func TestProxyTLSPassthrough(t *testing.T) {
 			p := &Proxy{
 				Access: &Authorizer{
 					enforced: true,
-					grants: map[string]time.Time{"127.0.0.1": time.Now().Add(time.Minute)},
+					grants:   map[string]time.Time{"127.0.0.1": time.Now().Add(time.Minute)},
 				},
 				// Test-only loopback target; production Register rejects loopback.
 				targets: map[string]string{"example.com": origin.Listener.Addr().String()},
