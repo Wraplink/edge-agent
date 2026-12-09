@@ -114,13 +114,21 @@ type gamingCacheEntry struct {
 }
 
 func (r *GamingResolver) lookup(ctx context.Context, server, name string, kind dnsmessage.Type) (netip.Addr, uint32, error) {
-	qname, err := dnsmessage.NewName(name + ".")
+	addresses, ttl, err := r.lookupCandidates(ctx, server, name, kind)
 	if err != nil {
 		return netip.Addr{}, 0, err
 	}
+	return addresses[0], ttl, nil
+}
+
+func (r *GamingResolver) lookupCandidates(ctx context.Context, server, name string, kind dnsmessage.Type) ([]netip.Addr, uint32, error) {
+	qname, err := dnsmessage.NewName(name + ".")
+	if err != nil {
+		return nil, 0, err
+	}
 	var randomID [2]byte
 	if _, err := rand.Read(randomID[:]); err != nil {
-		return netip.Addr{}, 0, err
+		return nil, 0, err
 	}
 	question := dnsmessage.Question{Name: qname, Type: kind, Class: dnsmessage.ClassINET}
 	query := dnsmessage.Message{
@@ -129,23 +137,24 @@ func (r *GamingResolver) lookup(ctx context.Context, server, name string, kind d
 	}
 	wire, err := query.Pack()
 	if err != nil {
-		return netip.Addr{}, 0, err
+		return nil, 0, err
 	}
 	wire, err = exchange(ctx, server, wire)
 	if err != nil {
-		return netip.Addr{}, 0, err
+		return nil, 0, err
 	}
 	var reply dnsmessage.Message
 	if err := reply.Unpack(wire); err != nil {
-		return netip.Addr{}, 0, err
+		return nil, 0, err
 	}
 	if !reply.Response || reply.Truncated || reply.OpCode != 0 || reply.ID != query.ID || reply.RCode != dnsmessage.RCodeSuccess || len(reply.Questions) != 1 || reply.Questions[0] != question {
-		return netip.Addr{}, 0, fmt.Errorf("invalid gaming DNS response")
+		return nil, 0, fmt.Errorf("invalid gaming DNS response")
 	}
 	current := name + "."
 	ttl := ^uint32(0)
 	for range 16 {
 		next := ""
+		var addresses []netip.Addr
 		for _, answer := range reply.Answers {
 			if answer.Header.Class != dnsmessage.ClassINET || !strings.EqualFold(answer.Header.Name.String(), current) {
 				continue
@@ -165,13 +174,49 @@ func (r *GamingResolver) lookup(ctx context.Context, server, name string, kind d
 				}
 			}
 			if address.IsValid() && r.allowed(address) {
-				return address.Unmap(), min(ttl, answer.Header.TTL), nil
+				addresses = append(addresses, address.Unmap())
+				ttl = min(ttl, answer.Header.TTL)
 			}
+		}
+		if len(addresses) > 0 {
+			return addresses, ttl, nil
 		}
 		if next == "" {
 			break
 		}
 		current = next
 	}
-	return netip.Addr{}, 0, fmt.Errorf("no permitted address in DNS answer")
+	return nil, 0, fmt.Errorf("no permitted address in DNS answer")
+}
+
+// ResolveCandidates returns validated pinned destinations from both address families.
+func (r *GamingResolver) ResolveCandidates(ctx context.Context, name string) ([]string, error) {
+	name = strings.TrimSuffix(strings.ToLower(name), ".")
+	if !validGamingName(name) {
+		return nil, fmt.Errorf("invalid gaming hostname")
+	}
+	if err := ValidateUpstreams(r.Upstreams); err != nil {
+		return nil, err
+	}
+	var targets []string
+	seen := make(map[netip.Addr]bool)
+	for _, kind := range []dnsmessage.Type{dnsmessage.TypeA, dnsmessage.TypeAAAA} {
+		for _, server := range r.Upstreams {
+			addresses, _, err := r.lookupCandidates(ctx, server, name, kind)
+			if err != nil {
+				continue
+			}
+			for _, address := range addresses {
+				if !seen[address] {
+					seen[address] = true
+					targets = append(targets, net.JoinHostPort(address.String(), "443"))
+				}
+			}
+			break
+		}
+	}
+	if len(targets) == 0 {
+		return nil, fmt.Errorf("no permitted gaming origin")
+	}
+	return targets, nil
 }
