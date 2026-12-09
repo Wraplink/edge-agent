@@ -250,6 +250,7 @@ func main() {
 				}
 			}
 			proxy.GamingResolve = resolver.Resolve
+			proxy.GamingCandidates = resolver.ResolveCandidates
 		}
 		if usageOutbox != nil {
 			persistUsage := func(measurement sniproxy.SessionUsage) error {
