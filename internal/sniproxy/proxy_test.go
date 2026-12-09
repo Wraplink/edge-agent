@@ -1,6 +1,9 @@
 package sniproxy
 
 import (
+	"crypto/tls"
+	"encoding/binary"
+	"io"
 	"net"
 	"sync"
 	"testing"
@@ -79,5 +82,54 @@ func TestRemoveClosesTrackedSession(t *testing.T) {
 	p.mu.RUnlock()
 	if exists {
 		t.Fatal("removed route still registered")
+	}
+}
+
+func TestClientHelloTLSVersionsAndFragmentation(t *testing.T) {
+	for _, version := range []uint16{tls.VersionTLS12, tls.VersionTLS13} {
+		client, server := net.Pipe()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			defer client.Close()
+			_ = tls.Client(client, &tls.Config{
+				ServerName: "api.brawlhalla.com",
+				MinVersion: version,
+				MaxVersion: version,
+			}).Handshake()
+		}()
+		header := make([]byte, 5)
+		_, err := io.ReadFull(server, header)
+		if err != nil {
+			server.Close()
+			<-done
+			t.Fatal(err)
+		}
+		body := make([]byte, int(binary.BigEndian.Uint16(header[3:])))
+		_, err = io.ReadFull(server, body)
+		server.Close()
+		<-done
+		if err != nil {
+			t.Fatal(err)
+		}
+		hello := append(header, body...)
+		if name, ok := clientHelloName(hello); !ok || name != "api.brawlhalla.com" {
+			t.Fatalf("TLS %x: name=%q complete=%v", version, name, ok)
+		}
+		if _, ok := clientHelloName(hello[:len(hello)-1]); ok {
+			t.Fatalf("TLS %x: truncated hello accepted", version)
+		}
+		var fragmented []byte
+		for len(body) > 0 {
+			n := min(37, len(body))
+			record := append([]byte(nil), header...)
+			binary.BigEndian.PutUint16(record[3:], uint16(n))
+			fragmented = append(fragmented, record...)
+			fragmented = append(fragmented, body[:n]...)
+			body = body[n:]
+		}
+		if name, ok := clientHelloName(fragmented); !ok || name != "api.brawlhalla.com" {
+			t.Fatalf("TLS %x fragmented records: name=%q complete=%v", version, name, ok)
+		}
 	}
 }
