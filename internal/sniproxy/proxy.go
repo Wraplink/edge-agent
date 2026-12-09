@@ -51,6 +51,7 @@ type Proxy struct {
 	Access             *Authorizer
 	BlockListTTL       time.Duration
 	GamingResolve      func(context.Context, string) (string, error)
+	GamingCandidates   func(context.Context, string) ([]string, error)
 	DialTimeout        time.Duration
 	MaxConnections     int
 	ClientHelloTimeout time.Duration
@@ -98,7 +99,7 @@ func (p *Proxy) ReplaceBlockList(domains []string) {
 // blockedLocked requires the proxy mutex to be held.
 func (p *Proxy) blockedLocked(name string) bool {
 	// Dynamic Gaming forwarding requires a fresh authenticated policy snapshot.
-	if p.GamingResolve != nil && !time.Now().Before(p.blockListExpires) {
+	if (p.GamingResolve != nil || p.GamingCandidates != nil) && !time.Now().Before(p.blockListExpires) {
 		return true
 	}
 	name = strings.TrimSuffix(strings.ToLower(name), ".")
@@ -354,13 +355,21 @@ func (p *Proxy) handle(ctx context.Context, raw net.Conn) {
 		return
 	}
 	dynamic := target == ""
+	var candidates []string
 	if dynamic {
-		if p.GamingResolve == nil || !p.Access.GamingAllowed(host) {
+		if (p.GamingResolve == nil && p.GamingCandidates == nil) || !p.Access.GamingAllowed(host) {
 			log.Printf("SNI reject: stage=gaming_authorization domain=%q", serverName)
 			return
 		}
 		resolveCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		target, err = p.GamingResolve(resolveCtx, serverName)
+		if p.GamingCandidates != nil {
+			candidates, err = p.GamingCandidates(resolveCtx, serverName)
+			if len(candidates) > 0 {
+				target = candidates[0]
+			}
+		} else {
+			target, err = p.GamingResolve(resolveCtx, serverName)
+		}
 		cancel()
 		if err != nil || target == "" {
 			log.Printf("SNI reject: stage=origin_resolution domain=%q error=%v", serverName, err)
@@ -401,7 +410,24 @@ func (p *Proxy) handle(ctx context.Context, raw net.Conn) {
 	if timeout <= 0 {
 		timeout = 5 * time.Second
 	}
-	upstream, err := (&net.Dialer{Timeout: timeout}).DialContext(ctx, "tcp", target)
+	if len(candidates) == 0 {
+		candidates = []string{target}
+	}
+	dialCtx, cancelDial := context.WithTimeout(ctx, timeout)
+	defer cancelDial()
+	var upstream net.Conn
+	for i, candidate := range candidates {
+		remaining := timeout
+		if deadline, ok := dialCtx.Deadline(); ok {
+			remaining = time.Until(deadline)
+		}
+		attempt := remaining / time.Duration(len(candidates)-i)
+		upstream, err = (&net.Dialer{Timeout: attempt}).DialContext(dialCtx, "tcp", candidate)
+		if err == nil {
+			break
+		}
+		log.Printf("SNI upstream attempt failed: domain=%q error=%v", serverName, err)
+	}
 	if err != nil {
 		log.Printf("SNI reject: stage=upstream_dial domain=%q error=%v", serverName, err)
 		return
