@@ -189,3 +189,59 @@ func TestProxyTLSPassthrough(t *testing.T) {
 		}()
 	}
 }
+
+func TestGamingProxyOriginFailover(t *testing.T) {
+	origin := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "fallback origin")
+	}))
+	defer origin.Close()
+	unavailable, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	failedTarget := unavailable.Addr().String()
+	_ = unavailable.Close()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	expiry := time.Now().Add(time.Minute)
+	p := &Proxy{
+		Access: &Authorizer{
+			enforced: true,
+			grants:   map[string]time.Time{"127.0.0.1": expiry},
+			gaming:   map[string]time.Time{"127.0.0.1": expiry},
+		},
+		// Inject test-only local endpoints; the production resolver filters them.
+		GamingCandidates: func(context.Context, string) ([]string, error) {
+			return []string{failedTarget, origin.Listener.Addr().String()}, nil
+		},
+		DialTimeout: time.Second,
+	}
+	p.ReplaceBlockList(nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- p.Serve(ctx, listener) }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+	transport := origin.Client().Transport.(*http.Transport).Clone()
+	defer transport.CloseIdleConnections()
+	transport.TLSClientConfig.ServerName = "example.com"
+	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, listener.Addr().String())
+	}
+	c := &http.Client{Transport: transport, Timeout: 5 * time.Second}
+	response, err := c.Get("https://example.com/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil || string(body) != "fallback origin" {
+		t.Fatalf("fallback response = %q, %v", body, err)
+	}
+}
