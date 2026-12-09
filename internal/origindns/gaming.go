@@ -17,10 +17,11 @@ import (
 // GamingResolver resolves through independent upstreams and returns a pinned
 // IP literal, never a hostname that could be resolved again during dialing.
 type GamingResolver struct {
-	Upstreams []string
-	Excluded  []netip.Addr
-	mu        sync.Mutex
-	cache     map[string]gamingCacheEntry
+	Upstreams      []string
+	Excluded       []netip.Addr
+	mu             sync.Mutex
+	cache          map[string]gamingCacheEntry
+	candidateCache map[string]gamingCandidateEntry
 }
 
 func (r *GamingResolver) Resolve(ctx context.Context, name string) (string, error) {
@@ -189,6 +190,11 @@ func (r *GamingResolver) lookupCandidates(ctx context.Context, server, name stri
 	return nil, 0, fmt.Errorf("no permitted address in DNS answer")
 }
 
+type gamingCandidateEntry struct {
+	addresses []netip.Addr
+	expires   time.Time
+}
+
 // ResolveCandidates returns validated pinned destinations from both address families.
 func (r *GamingResolver) ResolveCandidates(ctx context.Context, name string) ([]string, error) {
 	name = strings.TrimSuffix(strings.ToLower(name), ".")
@@ -198,17 +204,37 @@ func (r *GamingResolver) ResolveCandidates(ctx context.Context, name string) ([]
 	if err := ValidateUpstreams(r.Upstreams); err != nil {
 		return nil, err
 	}
+	r.mu.Lock()
+	entry, found := r.candidateCache[name]
+	r.mu.Unlock()
+	if found && time.Now().Before(entry.expires) {
+		var targets []string
+		for _, address := range entry.addresses {
+			if r.allowed(address) {
+				targets = append(targets, net.JoinHostPort(address.String(), "443"))
+			}
+		}
+		if len(targets) > 0 {
+			return targets, nil
+		}
+	}
 	var targets []string
+	var resolved []netip.Addr
 	seen := make(map[netip.Addr]bool)
+	ttl := uint32(60)
+	var lastErr error
 	for _, kind := range []dnsmessage.Type{dnsmessage.TypeA, dnsmessage.TypeAAAA} {
 		for _, server := range r.Upstreams {
-			addresses, _, err := r.lookupCandidates(ctx, server, name, kind)
+			addresses, answerTTL, err := r.lookupCandidates(ctx, server, name, kind)
 			if err != nil {
+				lastErr = fmt.Errorf("upstream %s type %v: %w", server, kind, err)
 				continue
 			}
+			ttl = min(ttl, answerTTL)
 			for _, address := range addresses {
 				if !seen[address] {
 					seen[address] = true
+					resolved = append(resolved, address)
 					targets = append(targets, net.JoinHostPort(address.String(), "443"))
 				}
 			}
@@ -216,7 +242,18 @@ func (r *GamingResolver) ResolveCandidates(ctx context.Context, name string) ([]
 		}
 	}
 	if len(targets) == 0 {
-		return nil, fmt.Errorf("no permitted gaming origin")
+		return nil, fmt.Errorf("no permitted gaming origin: %v", lastErr)
+	}
+	if ttl > 0 {
+		r.mu.Lock()
+		if r.candidateCache == nil || len(r.candidateCache) >= 4096 {
+			r.candidateCache = make(map[string]gamingCandidateEntry)
+		}
+		r.candidateCache[name] = gamingCandidateEntry{
+			addresses: resolved,
+			expires:   time.Now().Add(time.Duration(ttl) * time.Second),
+		}
+		r.mu.Unlock()
 	}
 	return targets, nil
 }
