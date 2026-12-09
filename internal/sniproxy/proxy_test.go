@@ -1,12 +1,16 @@
 package sniproxy
 
 import (
+	"context"
 	"crypto/tls"
 	"encoding/binary"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestProxyRegisterRequiresExplicitTLSDestination(t *testing.T) {
@@ -131,5 +135,57 @@ func TestClientHelloTLSVersionsAndFragmentation(t *testing.T) {
 		if name, ok := clientHelloName(fragmented); !ok || name != "api.brawlhalla.com" {
 			t.Fatalf("TLS %x fragmented records: name=%q complete=%v", version, name, ok)
 		}
+	}
+}
+
+func TestProxyTLSPassthrough(t *testing.T) {
+	for _, version := range []uint16{tls.VersionTLS12, tls.VersionTLS13} {
+		origin := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.WriteString(w, "origin response")
+		}))
+		origin.TLS = &tls.Config{MinVersion: version, MaxVersion: version}
+		origin.StartTLS()
+		func() {
+			defer origin.Close()
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			p := &Proxy{
+				Access: &Authorizer{
+					enforced: true,
+					grants: map[string]time.Time{"127.0.0.1": time.Now().Add(time.Minute)},
+				},
+				// Test-only loopback target; production Register rejects loopback.
+				targets: map[string]string{"example.com": origin.Listener.Addr().String()},
+			}
+			done := make(chan error, 1)
+			go func() { done <- p.Serve(ctx, listener) }()
+			defer func() {
+				cancel()
+				if err := <-done; err != nil {
+					t.Error(err)
+				}
+			}()
+			transport := origin.Client().Transport.(*http.Transport).Clone()
+			defer transport.CloseIdleConnections()
+			transport.TLSClientConfig.ServerName = "example.com"
+			transport.TLSClientConfig.MinVersion = version
+			transport.TLSClientConfig.MaxVersion = version
+			transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, network, listener.Addr().String())
+			}
+			c := &http.Client{Transport: transport, Timeout: 5 * time.Second}
+			response, err := c.Get("https://example.com/")
+			if err != nil {
+				t.Fatalf("TLS %x: %v", version, err)
+			}
+			defer response.Body.Close()
+			body, err := io.ReadAll(response.Body)
+			if err != nil || string(body) != "origin response" || response.TLS.Version != version {
+				t.Fatalf("TLS %x: body=%q error=%v negotiated=%x", version, body, err, response.TLS.Version)
+			}
+		}()
 	}
 }
