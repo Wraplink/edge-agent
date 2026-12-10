@@ -49,3 +49,12 @@ func (c Client) SettleRoute(ctx context.Context, agent string, id uuid.UUID, upl
 	}
 	return c.edgeAllowance(ctx, agent, "route", "settle", map[string]any{"id": id, "upload_bytes": upload, "download_bytes": download}, 204, nil)
 }
+
+// RouteReconciled confirms that an operator finalized this node's allowance.
+func (c Client) RouteReconciled(ctx context.Context, agent string, id uuid.UUID) (bool, error) {
+	var receipt struct {
+		Reconciled bool `json:"reconciled"`
+	}
+	err := c.edgeAllowance(ctx, agent, "route", "reconciled", map[string]any{"id": id}, 200, &receipt)
+	return receipt.Reconciled, err
+}

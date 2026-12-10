@@ -229,11 +229,11 @@ func (n *NFT) finishRouteQuota(ctx context.Context, api usage.Client, outbox *us
 	}
 	if !record.Final {
 		if record.BootID != boot {
-			return fmt.Errorf("route allowance %s requires reconciliation after kernel restart", record.ID)
+			return n.recoverReconciledRoute(ctx, api, outbox, agent, record.ID, errors.New("kernel boot changed"))
 		}
 		up, down, err := stopRouteQuota(n.table, record.ID, uint64(record.Bytes), record.Unlimited)
 		if err != nil {
-			return fmt.Errorf("recover route allowance %s: %w", record.ID, err)
+			return n.recoverReconciledRoute(ctx, api, outbox, agent, record.ID, err)
 		}
 		if up > math.MaxInt64 || down > math.MaxInt64-up {
 			return errors.New("route counter overflow")
@@ -250,6 +250,19 @@ func (n *NFT) finishRouteQuota(ctx context.Context, api usage.Client, outbox *us
 		return err
 	}
 	return outbox.RemoveRouteAllowance(record.ID)
+}
+
+// A missing counter cannot establish the settled byte count. Resume service
+// only after the backend confirms a final, audited settlement for this node.
+func (n *NFT) recoverReconciledRoute(ctx context.Context, api usage.Client, outbox *usage.Outbox, agent string, id uuid.UUID, cause error) error {
+	reconciled, err := api.RouteReconciled(ctx, agent, id)
+	if err != nil || !reconciled {
+		return fmt.Errorf("route allowance %s requires reconciliation: %w", id, errors.Join(cause, err))
+	}
+	if err := n.deleteQuotaObjects(id); err != nil {
+		return err
+	}
+	return outbox.RemoveRouteAllowance(id)
 }
 
 func (n *NFT) startRouteQuota(ctx context.Context, api usage.Client, outbox *usage.Outbox, agent, boot string, lease client.Lease, grant client.AccessGrant) error {

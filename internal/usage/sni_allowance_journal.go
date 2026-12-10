@@ -1,0 +1,124 @@
+package usage
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+const sniAllowancePrefix = ".sni-allowance-"
+
+type sniAllowanceRecord struct {
+	ID               string
+	Agent            string
+	ExpiresAt        time.Time
+	Armed            bool
+	Confirmed        bool
+	Upload, Download int
+}
+
+func (o *Outbox) saveSNIAllowance(record sniAllowanceRecord) error {
+	data, err := json.Marshal(record)
+	if err != nil {
+		return err
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.replaceRouteFile(sniAllowancePrefix+record.ID, data)
+}
+
+func (o *Outbox) sniAllowances() ([]sniAllowanceRecord, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	files, err := os.ReadDir(o.dir)
+	if err != nil {
+		return nil, err
+	}
+	var records []sniAllowanceRecord
+	for _, file := range files {
+		id, ok := strings.CutPrefix(file.Name(), sniAllowancePrefix)
+		if !ok {
+			continue
+		}
+		if _, err := uuid.Parse(id); err != nil || !file.Type().IsRegular() {
+			return nil, errors.New("invalid SNI allowance file")
+		}
+		raw, err := os.ReadFile(filepath.Join(o.dir, file.Name()))
+		if err != nil {
+			return nil, err
+		}
+		var record sniAllowanceRecord
+		if err := json.Unmarshal(raw, &record); err != nil || record.ID != id || record.Agent == "" || record.ExpiresAt.IsZero() {
+			return nil, errors.New("invalid SNI allowance record")
+		}
+		records = append(records, record)
+	}
+	return records, nil
+}
+
+func (o *Outbox) removeSNIAllowance(id string) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if err := os.Remove(filepath.Join(o.dir, sniAllowancePrefix+id)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return syncDirectory(o.dir)
+}
+
+// FlushSNIAllowances retries confirmed settlements. For an interrupted write,
+// the operator must confirm the final count before this clears the journal.
+func (c Client) FlushSNIAllowances(ctx context.Context, outbox *Outbox, agent string) error {
+	// Compare expiry at the start of the snapshot. An unarmed record
+	// observed before expiry can still be armed by its live writer.
+	observedAt := time.Now()
+	records, err := outbox.sniAllowances()
+	if err != nil {
+		return err
+	}
+	var result error
+	for _, record := range records {
+		if ctx.Err() != nil {
+			return errors.Join(result, ctx.Err())
+		}
+		if record.Agent != agent {
+			result = errors.Join(result, fmt.Errorf("SNI allowance %s belongs to a different agent", record.ID))
+			continue
+		}
+		if err := c.flushSNIAllowance(ctx, outbox, record, observedAt); err != nil {
+			result = errors.Join(result, err)
+		}
+	}
+	return result
+}
+
+func (c Client) flushSNIAllowance(ctx context.Context, outbox *Outbox, record sniAllowanceRecord, observedAt time.Time) error {
+	payload := map[string]any{"id": record.ID}
+	if record.Confirmed || (!record.Armed && !observedAt.Before(record.ExpiresAt)) {
+		payload["upload_bytes"] = record.Upload
+		payload["download_bytes"] = record.Download
+		if err := c.allowance(ctx, record.Agent, "settle", payload, 204, nil); err != nil {
+			return err
+		}
+	} else {
+		if observedAt.Before(record.ExpiresAt) {
+			return nil
+		}
+		var receipt struct {
+			Reconciled bool `json:"reconciled"`
+		}
+		if err := c.allowance(ctx, record.Agent, "reconciled", payload, 200, &receipt); err != nil {
+			return err
+		}
+		if !receipt.Reconciled {
+			return fmt.Errorf("SNI allowance %s requires reconciliation after interrupted write", record.ID)
+		}
+	}
+	return outbox.removeSNIAllowance(record.ID)
+}

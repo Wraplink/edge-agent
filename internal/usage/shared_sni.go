@@ -34,7 +34,6 @@ func (c Client) NewSNIForwarder(ctx context.Context, outbox *Outbox, agent, ip s
 			return 0, err
 		}
 		id := uuid.NewString()
-		start := time.Now().UTC()
 		var lease struct {
 			ID             string
 			SubscriptionID string
@@ -46,6 +45,11 @@ func (c Client) NewSNIForwarder(ctx context.Context, outbox *Outbox, agent, ip s
 		}
 		if lease.ID != id || lease.SubscriptionID == "" || lease.Bytes < 1 || lease.Bytes > int64(len(data)) {
 			return 0, errors.New("invalid SNI bandwidth allowance")
+		}
+		checkpoint := sniAllowanceRecord{ID: id, Agent: agent, ExpiresAt: lease.ExpiresAt}
+		if err := outbox.saveSNIAllowance(checkpoint); err != nil {
+			blocked = true
+			return 0, err
 		}
 		n := 0
 		var forwardErr error
@@ -66,7 +70,16 @@ func (c Client) NewSNIForwarder(ctx context.Context, outbox *Outbox, agent, ip s
 						defer conn.SetWriteDeadline(time.Time{})
 					}
 					if forwardErr == nil {
-						n, forwardErr = dst.Write(data[:int(lease.Bytes)])
+						checkpoint.Armed = true
+						if err := outbox.saveSNIAllowance(checkpoint); err != nil {
+							blocked = true
+							return 0, err
+						}
+						if time.Now().Before(lease.ExpiresAt) {
+							n, forwardErr = dst.Write(data[:int(lease.Bytes)])
+						} else {
+							forwardErr = errors.New("SNI bandwidth allowance expired")
+						}
 					}
 					if n < 0 || int64(n) > lease.Bytes {
 						return 0, errors.New("invalid SNI write count")
@@ -74,13 +87,13 @@ func (c Client) NewSNIForwarder(ctx context.Context, outbox *Outbox, agent, ip s
 				}
 			}
 		}
-		measurement := Report{AgentID: agent, ClientIP: ip, AllowanceID: id, StartedAt: start, EndedAt: time.Now().UTC()}
+		checkpoint.Confirmed = true
 		if upload {
-			measurement.UploadedBytes = uint64(n)
+			checkpoint.Upload = n
 		} else {
-			measurement.DownloadedBytes = uint64(n)
+			checkpoint.Download = n
 		}
-		if _, err := outbox.EnqueueNext(measurement); err != nil {
+		if err := outbox.saveSNIAllowance(checkpoint); err != nil {
 			blocked = true
 			return n, err
 		}

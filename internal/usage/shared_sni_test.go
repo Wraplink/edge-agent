@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -59,14 +61,76 @@ func TestSharedSNIEnforcesAllowanceAndRecordsActualBytes(t *testing.T) {
 	if n != 2 || dst.String() != "ab" || !errors.Is(err, io.ErrShortWrite) {
 		t.Fatalf("forwarded %d %q: %v", n, dst.String(), err)
 	}
-	pending, err := outbox.Pending()
-	if err != nil || len(pending) != 1 || pending[0].AllowanceID != id {
+	outbox, err = OpenOutbox(outbox.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending, err := outbox.sniAllowances()
+	if err != nil || len(pending) != 1 || pending[0].ID != id || !pending[0].Confirmed {
 		t.Fatalf("missing settlement: %+v %v", pending, err)
 	}
-	if err = client.Submit(t.Context(), pending[0]); err != nil {
+	if err = client.FlushSNIAllowances(t.Context(), outbox, "edge-test"); err != nil {
 		t.Fatal(err)
 	}
 	if got := strings.Join(operations, ","); got != "reserve,activate,settle" {
 		t.Fatalf("unexpected operation order: %s", got)
+	}
+}
+
+func TestSNIJournalRequiresReceiptForInterruptedWrite(t *testing.T) {
+	outbox, err := OpenOutbox(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, armed := range []bool{false, true} {
+		id := fmt.Sprintf("00000000-0000-4000-8000-%012d", i)
+		if err := outbox.saveSNIAllowance(sniAllowanceRecord{
+			ID: id, Agent: "edge-test", ExpiresAt: time.Now().Add(-time.Minute), Armed: armed,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	outbox, err = OpenOutbox(outbox.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var audited atomic.Bool
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload struct {
+			ID       string `json:"id"`
+			Upload   int    `json:"upload_bytes"`
+			Download int    `json:"download_bytes"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Error(err)
+			return
+		}
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/settle") && strings.HasSuffix(payload.ID, "0"):
+			if payload.Upload != 0 || payload.Download != 0 {
+				t.Error("unarmed reservation should have no usage")
+			}
+			w.WriteHeader(204)
+		case strings.HasSuffix(r.URL.Path, "/reconciled") && strings.HasSuffix(payload.ID, "1"):
+			_ = json.NewEncoder(w).Encode(map[string]bool{"reconciled": audited.Load()})
+		default:
+			t.Errorf("unexpected request %s for %s", r.URL.Path, payload.ID)
+			w.WriteHeader(400)
+		}
+	}))
+	defer server.Close()
+	client := Client{URL: server.URL, AgentToken: "node-token", HTTP: server.Client()}
+	if err := client.FlushSNIAllowances(t.Context(), outbox, "edge-test"); err == nil {
+		t.Fatal("interrupted write was not surfaced for reconciliation")
+	}
+	if records, err := outbox.sniAllowances(); err != nil || len(records) != 1 || !records[0].Armed {
+		t.Fatalf("wrong pending records: %+v %v", records, err)
+	}
+	audited.Store(true)
+	if err := client.FlushSNIAllowances(t.Context(), outbox, "edge-test"); err != nil {
+		t.Fatal(err)
+	}
+	if records, err := outbox.sniAllowances(); err != nil || len(records) != 0 {
+		t.Fatalf("audited checkpoint remained pending: %+v %v", records, err)
 	}
 }

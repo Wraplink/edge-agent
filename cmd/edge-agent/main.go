@@ -197,6 +197,9 @@ func main() {
 			ticker := time.NewTicker(10 * time.Second)
 			defer ticker.Stop()
 			for {
+				if err := usageClient.FlushSNIAllowances(ctx, usageOutbox, cfg.Agent.ID); err != nil && ctx.Err() == nil {
+					log.Printf("SNI accounting recovery: %v", err)
+				}
 				if _, err := sender.Flush(ctx); err != nil && ctx.Err() == nil {
 					log.Printf("usage delivery failed; will retry: %v", err)
 				}
