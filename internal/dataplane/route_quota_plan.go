@@ -17,13 +17,13 @@ func routeQuotaName(id uuid.UUID) string {
 // routeQuotaRules builds rules for a dedicated strict enforcement chain.
 // The caller must install the named quota object, kernel-backed expiry gate
 // and returned rule pairs atomically. These rules alone do not enable strict forwarding.
-func routeQuotaRules(table *nftables.Table, chain *nftables.Chain, id uuid.UUID, matches [][]expr.Any, expiryGate []expr.Any) ([]*nftables.Rule, error) {
-	if table == nil || chain == nil || id == uuid.Nil || len(matches) == 0 || len(expiryGate) == 0 {
+func routeQuotaRules(table *nftables.Table, chain *nftables.Chain, id uuid.UUID, matches [][]expr.Any, replies []bool, expiryGate []expr.Any) ([]*nftables.Rule, error) {
+	if table == nil || chain == nil || id == uuid.Nil || len(matches) == 0 || len(replies) != len(matches) || len(expiryGate) == 0 {
 		return nil, fmt.Errorf("invalid route quota plan")
 	}
 	name := routeQuotaName(id)
 	rules := make([]*nftables.Rule, 0, 2*len(matches))
-	for _, match := range matches {
+	for i, match := range matches {
 		if len(match) == 0 {
 			return nil, fmt.Errorf("empty route quota match")
 		}
@@ -31,6 +31,7 @@ func routeQuotaRules(table *nftables.Table, chain *nftables.Chain, id uuid.UUID,
 		expressions = append(expressions, expiryGate...)
 		expressions = append(expressions,
 			&expr.Objref{Type: int(nftables.ObjTypeQuota), Name: name},
+			&expr.Objref{Type: int(nftables.ObjTypeCounter), Name: routeQuotaCounterName(id, replies[i])},
 			&expr.Verdict{Kind: expr.VerdictReturn},
 		)
 		rules = append(rules, &nftables.Rule{Table: table, Chain: chain, Exprs: expressions, UserData: []byte(name)})
@@ -39,4 +40,11 @@ func routeQuotaRules(table *nftables.Table, chain *nftables.Chain, id uuid.UUID,
 		rules = append(rules, &nftables.Rule{Table: table, Chain: chain, Exprs: drop, UserData: []byte(name + "_drop")})
 	}
 	return rules, nil
+}
+
+func routeQuotaCounterName(id uuid.UUID, reply bool) string {
+	if reply {
+		return routeQuotaName(id) + "_download"
+	}
+	return routeQuotaName(id) + "_upload"
 }
