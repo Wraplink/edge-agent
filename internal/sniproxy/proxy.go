@@ -44,6 +44,7 @@ type UsageObserver func(SessionUsage)
 // Dynamic destinations require explicit gaming authorization and a configured resolver.
 type Proxy struct {
 	OnUsage            UsageObserver
+	SharedForwarder    func(context.Context, string) func(io.Writer, []byte, bool) (int, error)
 	OnSessionStart     SessionStartObserver
 	OnSessionEnd       SessionEndObserver
 	PersistUsage       func(SessionUsage) error
@@ -476,6 +477,10 @@ func (p *Proxy) handle(ctx context.Context, raw net.Conn) {
 	if p.OnSessionStart != nil {
 		p.OnSessionStart(session)
 	}
+	var shared func(io.Writer, []byte, bool) (int, error)
+	if p.SharedForwarder != nil {
+		shared = p.SharedForwarder(ctx, host)
+	}
 	meter := &sessionMeter{}
 	// Serializes forwarding writes with periodic checkpoints. Both directions
 	// share this gate so each checkpoint has a precise byte boundary.
@@ -485,7 +490,7 @@ func (p *Proxy) handle(ctx context.Context, raw net.Conn) {
 	var reporter *intervalReporter
 	var checkpointStop chan struct{}
 	var checkpointDone chan struct{}
-	if p.PersistUsage != nil {
+	if p.PersistUsage != nil && shared == nil {
 		reporter, err = newIntervalReporter(meter, host, startedAt, p.PersistUsage)
 		if err != nil {
 			return
@@ -533,7 +538,7 @@ func (p *Proxy) handle(ctx context.Context, raw net.Conn) {
 				// durable outbox cannot recover bytes only held in memory.
 				log.Printf("CRITICAL: final SNI usage checkpoint failed: %v", err)
 			}
-		} else if p.OnUsage != nil {
+		} else if p.OnUsage != nil && shared == nil {
 			measurement := meter.snapshot(host)
 			measurement.StartedAt = startedAt
 			measurement.EndedAt = time.Now().UTC()
@@ -542,7 +547,7 @@ func (p *Proxy) handle(ctx context.Context, raw net.Conn) {
 	}()
 	// Use the same gated, fail-closed writer for the initial ClientHello
 	// and subsequent streaming traffic. This also counts partial writes.
-	helloWriter := meteredWriter{destination: upstream, record: meter.addUpload, gate: &usageGate, blocked: &usageBlocked}
+	helloWriter := meteredWriter{destination: upstream, forward: shared, upload: true, record: meter.addUpload, gate: &usageGate, blocked: &usageBlocked}
 	for len(hello) > 0 {
 		n, err := helloWriter.Write(hello)
 		if err != nil || n == 0 {
@@ -579,11 +584,11 @@ func (p *Proxy) handle(ctx context.Context, raw net.Conn) {
 	}()
 	done := make(chan struct{}, 1)
 	go func() {
-		_, _ = io.Copy(meteredWriter{destination: upstream, record: meter.addUpload, gate: &usageGate, blocked: &usageBlocked}, raw)
+		_, _ = io.Copy(meteredWriter{destination: upstream, forward: shared, upload: true, record: meter.addUpload, gate: &usageGate, blocked: &usageBlocked}, raw)
 		_ = upstream.Close()
 		done <- struct{}{}
 	}()
-	_, _ = io.Copy(meteredWriter{destination: raw, record: meter.addDownload, gate: &usageGate}, upstream)
+	_, _ = io.Copy(meteredWriter{destination: raw, forward: shared, record: meter.addDownload, gate: &usageGate}, upstream)
 	_ = raw.Close()
 	<-done
 }

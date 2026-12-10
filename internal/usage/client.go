@@ -20,6 +20,7 @@ type Report struct {
 	AgentID         string    `json:"agentId"`
 	Sequence        uint64    `json:"sequence"`
 	ClientIP        string    `json:"clientIp"`
+	AllowanceID     string    `json:"allowanceId,omitempty"`
 	EntitlementID   string    `json:"entitlementId,omitempty"`
 	UploadedBytes   uint64    `json:"uploadedBytes"`
 	DownloadedBytes uint64    `json:"downloadedBytes"`
@@ -30,6 +31,12 @@ type Report struct {
 func (r Report) Validate() error {
 	if strings.TrimSpace(r.AgentID) == "" || r.Sequence == 0 {
 		return fmt.Errorf("agent ID and positive sequence are required")
+	}
+	if r.AllowanceID != "" {
+		id, err := uuid.Parse(r.AllowanceID)
+		if err != nil || id == uuid.Nil || id.String() != r.AllowanceID {
+			return fmt.Errorf("invalid SNI bandwidth allowance ID")
+		}
 	}
 	if r.EntitlementID != "" {
 		id, err := uuid.Parse(r.EntitlementID)
@@ -68,14 +75,18 @@ func (e *rejectedReport) reportSpecific() bool {
 // Client submits already persisted usage records. It deliberately does not
 // collect counters or manage retries; callers must use a durable outbox.
 type Client struct {
-	URL  string
-	Key  string
-	HTTP *http.Client
+	URL        string
+	Key        string
+	HTTP       *http.Client
+	AgentToken string
 }
 
 func (c Client) Submit(ctx context.Context, r Report) error {
 	if err := r.Validate(); err != nil {
 		return err
+	}
+	if r.AllowanceID != "" {
+		return c.allowance(ctx, r.AgentID, "settle", map[string]any{"id": r.AllowanceID, "upload_bytes": r.UploadedBytes, "download_bytes": r.DownloadedBytes}, 204, nil)
 	}
 	if c.URL == "" || c.Key == "" {
 		return fmt.Errorf("backend URL and usage ingestion key are required")

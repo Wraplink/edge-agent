@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"flag"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -168,13 +169,15 @@ func main() {
 		log.Printf("origin DNS API listening on %s (native TLS: %t)", listener.Addr(), cfg.OriginDNS.TLS.Enabled)
 	}
 
+	sniSharedQuota := os.Getenv("WRAPLINK_SNI_SHARED_QUOTA") == "true"
+	usageClient := usage.Client{URL: cfg.Backend.URL, Key: cfg.Backend.UsageKey(), AgentToken: os.Getenv("WRAPLINK_SESSION_AGENT_TOKEN")}
 	var usageOutbox *usage.Outbox
 	if cfg.Backend.UsageOutboxDir != "" {
 		usageOutbox, err = usage.OpenOutbox(cfg.Backend.UsageOutboxDir)
 		if err != nil {
 			log.Fatalf("open usage outbox: %v", err)
 		}
-		sender := usage.Sender{Outbox: usageOutbox, Client: usage.Client{URL: cfg.Backend.URL, Key: cfg.Backend.UsageKey()}}
+		sender := usage.Sender{Outbox: usageOutbox, Client: usageClient}
 		go func() {
 			ticker := time.NewTicker(10 * time.Second)
 			defer ticker.Stop()
@@ -235,6 +238,15 @@ func main() {
 			MaxConnections:     cfg.Edge.SNI.MaxConnections,
 			ClientHelloTimeout: cfg.Edge.SNI.ClientHelloTimeout,
 		}
+		if sniSharedQuota {
+			if usageOutbox == nil || usageClient.AgentToken == "" || !strings.HasPrefix(cfg.Backend.URL, "https://") {
+				log.Fatal("SNI shared quota requires the usage outbox, HTTPS and the session agent token")
+			}
+			proxy.SharedForwarder = func(ctx context.Context, ip string) func(io.Writer, []byte, bool) (int, error) {
+				return usageClient.NewSNIForwarder(ctx, usageOutbox, cfg.Agent.ID, ip)
+			}
+		}
+
 		if cfg.Edge.SNI.GamingDynamic {
 			if err := origindns.ValidateUpstreams(cfg.Edge.UpstreamDNS); err != nil {
 				log.Fatalf("gaming origin DNS: %v", err)
