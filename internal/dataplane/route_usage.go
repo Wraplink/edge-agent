@@ -268,6 +268,10 @@ func (n *NFT) prepareRouteSample() ([]usage.RouteCounter, func() error, error) {
 // Read rule identity without decoding expressions. nftables v0.3.0 expects
 // a 32-bit conntrack tuple direction when the kernel dumps it as one byte.
 func (n *NFT) routeUsageRules() ([]*nftables.Rule, error) {
+	return n.rulesInChain(n.routeAccounting)
+}
+
+func (n *NFT) rulesInChain(chain *nftables.Chain) ([]*nftables.Rule, error) {
 	conn, err := netlink.Dial(unix.NETLINK_NETFILTER, nil)
 	if err != nil {
 		return nil, err
@@ -275,7 +279,7 @@ func (n *NFT) routeUsageRules() ([]*nftables.Rule, error) {
 	defer conn.Close()
 	attrs, err := netlink.MarshalAttributes([]netlink.Attribute{
 		{Type: unix.NFTA_RULE_TABLE, Data: []byte(n.table.Name + "\x00")},
-		{Type: unix.NFTA_RULE_CHAIN, Data: []byte(n.routeAccounting.Name + "\x00")},
+		{Type: unix.NFTA_RULE_CHAIN, Data: []byte(chain.Name + "\x00")},
 	})
 	if err != nil {
 		return nil, err
@@ -297,7 +301,7 @@ func (n *NFT) routeUsageRules() ([]*nftables.Rule, error) {
 			return nil, err
 		}
 		decoder.ByteOrder = binary.BigEndian
-		rule := &nftables.Rule{Table: n.table, Chain: n.routeAccounting}
+		rule := &nftables.Rule{Table: n.table, Chain: chain}
 		var tableName, chainName string
 		for decoder.Next() {
 			switch decoder.Type() {
@@ -314,7 +318,7 @@ func (n *NFT) routeUsageRules() ([]*nftables.Rule, error) {
 		if err := decoder.Err(); err != nil {
 			return nil, err
 		}
-		if tableName == n.table.Name && chainName == n.routeAccounting.Name {
+		if tableName == n.table.Name && chainName == chain.Name {
 			rules = append(rules, rule)
 		}
 	}

@@ -28,8 +28,9 @@ func (e *HTTPStatusError) Error() string {
 }
 
 type Client struct {
-	baseURL string
-	token   string
+	sharedQuota bool
+	baseURL     string
+	token       string
 
 	diagnostics Diagnostics
 	httpClient  *http.Client
@@ -44,6 +45,8 @@ func New(baseURL, token string) *Client {
 		},
 	}
 }
+
+func (c *Client) SetSharedQuota(enabled bool) { c.sharedQuota = enabled }
 
 func (c *Client) SetDiagnostics(d Diagnostics) {
 	c.diagnostics = d
@@ -138,6 +141,9 @@ func (c *Client) post(ctx context.Context, path string, body any, result any) er
 
 	req.Header.Set("Content-Type", "application/json")
 	c.authorize(req)
+	if c.sharedQuota {
+		req.Header.Set("X-WrapLink-Edge-Quota", "v1")
+	}
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {

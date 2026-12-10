@@ -37,6 +37,8 @@ type NFT struct {
 	guardPrerouting    *nftables.Chain
 	guardOutput        *nftables.Chain
 	routeAccounting    *nftables.Chain
+	quotaChain         *nftables.Chain
+	quotaAddresses     map[string]bool
 	localOutputEnabled bool
 	entitledSet        *nftables.Set
 
@@ -207,6 +209,11 @@ func (n *NFT) ReplaceAllowedSources(
 		return fmt.Errorf("cannot change entitlement enforcement while route rules are active")
 	}
 
+	if n.quotaChain != nil && !sameQuotaOwners(n.usageGrants, grants, enforced) {
+		if err := n.detachQuotaRules(n.conn, ""); err != nil {
+			return err
+		}
+	}
 	if n.usageEnabled {
 		if err := n.detachReassignedUsageRules(grants, enforced); err != nil {
 			return err
@@ -280,12 +287,18 @@ func (n *NFT) AddRoute(
 	n.mu.Lock()
 	defer n.mu.Unlock()
 
+	if n.quotaChain != nil && !n.quotaAddresses[net.IP(edgeIP).String()] {
+		return fmt.Errorf("route address outside strict quota inventory")
+	}
 	if !n.accessConfigured || !n.accessEnforced {
 		return fmt.Errorf("route requires active source access enforcement")
 	}
 	if state, exists := n.routes[lease.ID]; exists {
 		if reflect.DeepEqual(state.lease, lease) {
 			return nil
+		}
+		if err := n.freezeQuotaRules(); err != nil {
+			return err
 		}
 		if err := n.removeLeaseRules(lease.ID, state.rules); err != nil {
 			return fmt.Errorf("replace changed route %s: %w", lease.ID, err)
@@ -499,6 +512,10 @@ func (n *NFT) RemoveRoute(
 
 	n.mu.Lock()
 	defer n.mu.Unlock()
+
+	if err := n.freezeQuotaRules(); err != nil {
+		return err
+	}
 
 	state, exists := n.routes[lease.ID]
 	if !exists {

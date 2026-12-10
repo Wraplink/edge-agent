@@ -39,3 +39,8 @@ jobs:
 
       - name: Vet
         run: go vet ./...
+
+      - name: Verify nftables forwarding, quotas, and entitlement lifecycle
+        run: |
+          go test -c ./internal/dataplane -o "$RUNNER_TEMP/route-quota.test"
+          sudo unshare --net --mount --propagation private sh -c 'ip link set lo up && ip -6 addr add fd42::2/128 dev lo nodad && ip -6 addr add fd42::3/128 dev lo nodad && sysctl -w net.ipv4.ip_forward=1 && WRAPLINK_KERNEL_TEST=1 "$1" -test.run "^TestKernel" -test.v' sh "$RUNNER_TEMP/route-quota.test"

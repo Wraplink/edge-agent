@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"os/exec"
 	"testing"
 	"time"
 
@@ -21,9 +20,6 @@ func TestKernelEntitlementExpiresWithoutRefresh(t *testing.T) {
 	}
 	if os.Geteuid() != 0 {
 		t.Skip("requires root or appropriate netlink capabilities")
-	}
-	if err := exec.Command("nft", "--version").Run(); err != nil {
-		t.Skip("nft binary unavailable")
 	}
 
 	n, err := NewNFT()

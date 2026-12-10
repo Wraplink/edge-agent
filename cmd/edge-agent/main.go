@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"flag"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -74,6 +75,20 @@ func main() {
 	if err := dataplaneManager.EnableIPv6Routes(cfg.Backend.RoutePublicIPs); err != nil {
 		log.Fatalf("initialize IPv6 route dataplane: %v", err)
 	}
+	routeSharedQuota := os.Getenv("WRAPLINK_ROUTE_SHARED_QUOTA") == "true"
+	if routeSharedQuota {
+		if os.Getenv("WRAPLINK_SHARED_ALLOCATIONS_ENABLED") != "true" || cfg.Backend.RouteUsageEnabled || cfg.Edge.LocalOutputDNAT {
+			log.Fatal("route shared quota requires shared allocations with legacy route usage and local OUTPUT disabled")
+		}
+		if err := dataplaneManager.EnableRouteQuota(cfg.Backend.RoutePublicIPs); err != nil {
+			log.Fatalf("install strict route quota guards: %v", err)
+		}
+	}
+
+	sharedQuota := (cfg.Agent.Capacity.Route == 0 || routeSharedQuota) &&
+		(!cfg.Edge.SNI.Enabled || os.Getenv("WRAPLINK_SNI_SHARED_QUOTA") == "true")
+	dnsClient.SetSharedQuota(sharedQuota)
+
 	dataplaneManager.ConfigureRouteEgress(cfg.Edge.AutoRouteEgress, cfg.Edge.RouteEgress, cfg.Backend.RoutePublicIPs)
 
 	service := agent.New(
@@ -96,6 +111,7 @@ func main() {
 		if err != nil {
 			log.Fatalf("initialize shared allocations: %v", err)
 		}
+		shared.SetSharedQuota(sharedQuota)
 		service.SetSharedAllocations(shared)
 		log.Printf("shared backend allocation lifecycle enabled")
 	}
@@ -168,19 +184,48 @@ func main() {
 		log.Printf("origin DNS API listening on %s (native TLS: %t)", listener.Addr(), cfg.OriginDNS.TLS.Enabled)
 	}
 
+	sniSharedQuota := os.Getenv("WRAPLINK_SNI_SHARED_QUOTA") == "true"
+	usageClient := usage.Client{URL: cfg.Backend.URL, Key: cfg.Backend.UsageKey(), AgentToken: os.Getenv("WRAPLINK_SESSION_AGENT_TOKEN")}
 	var usageOutbox *usage.Outbox
 	if cfg.Backend.UsageOutboxDir != "" {
 		usageOutbox, err = usage.OpenOutbox(cfg.Backend.UsageOutboxDir)
 		if err != nil {
 			log.Fatalf("open usage outbox: %v", err)
 		}
-		sender := usage.Sender{Outbox: usageOutbox, Client: usage.Client{URL: cfg.Backend.URL, Key: cfg.Backend.UsageKey()}}
+		sender := usage.Sender{Outbox: usageOutbox, Client: usageClient}
 		go func() {
 			ticker := time.NewTicker(10 * time.Second)
 			defer ticker.Stop()
 			for {
+				if err := usageClient.FlushSNIAllowances(ctx, usageOutbox, cfg.Agent.ID); err != nil && ctx.Err() == nil {
+					log.Printf("SNI accounting recovery: %v", err)
+				}
 				if _, err := sender.Flush(ctx); err != nil && ctx.Err() == nil {
 					log.Printf("usage delivery failed; will retry: %v", err)
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+				}
+			}
+		}()
+	}
+
+	if routeSharedQuota {
+		if usageOutbox == nil || usageClient.AgentToken == "" || !strings.HasPrefix(cfg.Backend.URL, "https://") {
+			log.Fatal("route shared quota requires the usage outbox, HTTPS and the session agent token")
+		}
+		boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+		if err != nil {
+			log.Fatalf("read route quota boot identity: %v", err)
+		}
+		go func() {
+			ticker := time.NewTicker(10 * time.Second)
+			defer ticker.Stop()
+			for {
+				if err := dataplaneManager.RefreshRouteQuota(ctx, usageClient, usageOutbox, cfg.Agent.ID, strings.TrimSpace(string(boot))); err != nil && ctx.Err() == nil {
+					log.Printf("Full Route allowance refresh: %v", err)
 				}
 				select {
 				case <-ctx.Done():
@@ -235,6 +280,15 @@ func main() {
 			MaxConnections:     cfg.Edge.SNI.MaxConnections,
 			ClientHelloTimeout: cfg.Edge.SNI.ClientHelloTimeout,
 		}
+		if sniSharedQuota {
+			if usageOutbox == nil || usageClient.AgentToken == "" || !strings.HasPrefix(cfg.Backend.URL, "https://") {
+				log.Fatal("SNI shared quota requires the usage outbox, HTTPS and the session agent token")
+			}
+			proxy.SharedForwarder = func(ctx context.Context, ip string) func(io.Writer, []byte, bool) (int, error) {
+				return usageClient.NewSNIForwarder(ctx, usageOutbox, cfg.Agent.ID, ip)
+			}
+		}
+
 		if cfg.Edge.SNI.GamingDynamic {
 			if err := origindns.ValidateUpstreams(cfg.Edge.UpstreamDNS); err != nil {
 				log.Fatalf("gaming origin DNS: %v", err)

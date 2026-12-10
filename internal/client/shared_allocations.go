@@ -15,6 +15,7 @@ import (
 // SharedAllocations transports lease operations independently of DNS
 // registration, origin resolution and entitlement synchronization.
 type SharedAllocations struct {
+	sharedQuota             bool
 	baseURL, agentID, token string
 	httpClient              *http.Client
 }
@@ -27,6 +28,8 @@ func NewSharedAllocations(baseURL, agentID, token string) (*SharedAllocations, e
 	return &SharedAllocations{baseURL: u.String(), agentID: agentID, token: token, httpClient: &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
 
+func (c *SharedAllocations) SetSharedQuota(enabled bool) { c.sharedQuota = enabled }
+
 func (c *SharedAllocations) post(ctx context.Context, operation string, body any, result any) error {
 	data, err := json.Marshal(body)
 	if err != nil {
@@ -38,6 +41,9 @@ func (c *SharedAllocations) post(ctx context.Context, operation string, body any
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if c.sharedQuota {
+		req.Header.Set("X-WrapLink-Edge-Quota", "v1")
+	}
 	req.Header.Set("X-Network-Agent-ID", c.agentID)
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	resp, err := c.httpClient.Do(req)
