@@ -92,15 +92,19 @@ func (c Client) NewSNIForwarder(ctx context.Context, outbox *Outbox, agent, ip s
 }
 
 func (c Client) allowance(ctx context.Context, agent, operation string, payload any, expected int, target any) error {
+	return c.edgeAllowance(ctx, agent, "sni", operation, payload, expected, target)
+}
+
+func (c Client) edgeAllowance(ctx context.Context, agent, mode, operation string, payload any, expected int, target any) error {
 	base, err := url.Parse(c.URL)
 	if err != nil || base.Scheme != "https" || base.Hostname() == "" || base.User != nil || base.Fragment != "" || base.RawQuery != "" || c.AgentToken == "" {
-		return errors.New("SNI bandwidth requires HTTPS and an agent token")
+		return errors.New("edge bandwidth requires HTTPS and an agent token")
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return err
 	}
-	base.Path = strings.TrimRight(base.Path, "/") + "/api/v1/internal/network/sni-bandwidth/" + operation
+	base.Path = strings.TrimRight(base.Path, "/") + "/api/v1/internal/network/" + mode + "-bandwidth/" + operation
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base.String(), bytes.NewReader(body))
 	if err != nil {
 		return err
@@ -119,7 +123,7 @@ func (c Client) allowance(ctx context.Context, agent, operation string, payload 
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != expected {
-		return &rejectedReport{status: resp.StatusCode, message: "SNI bandwidth request rejected"}
+		return &rejectedReport{status: resp.StatusCode, message: "edge bandwidth request rejected"}
 	}
 	if target == nil {
 		return nil
