@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"os/exec"
 	"strings"
 	"time"
@@ -162,6 +163,50 @@ func testKernelRouteUsageReconcilesGrantOwnership(t *testing.T, family nftables.
 func TestKernelRouteUsageTrafficPeer(t *testing.T) {
 	role := os.Getenv("WRAPLINK_USAGE_TRAFFIC_PEER")
 	switch role {
+	case "origin-tcp":
+		listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.ParseIP("198.19.0.2"), Port: 47891})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer listener.Close()
+		_ = listener.SetDeadline(time.Now().Add(5 * time.Second))
+		fmt.Println("usage origin ready")
+		conn, err := listener.AcceptTCP()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+		payload := make([]byte, 5)
+		if _, err := io.ReadFull(conn, payload); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.Write(payload); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := conn.Read(payload); n != 0 || err == nil {
+			t.Fatalf("TCP write above quota reached the origin: %d bytes, %v", n, err)
+		}
+	case "client-tcp":
+		conn, err := net.DialTimeout("tcp4", "198.18.0.1:47891", 3*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+		if _, err := conn.Write([]byte("quota")); err != nil {
+			t.Fatal(err)
+		}
+		payload := make([]byte, 5)
+		if _, err := io.ReadFull(conn, payload); err != nil || string(payload) != "quota" {
+			t.Fatalf("authorized TCP echo = %q, %v", payload, err)
+		}
+		if _, err := conn.Write(make([]byte, 600)); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := conn.Read(payload); n != 0 || err == nil {
+			t.Fatalf("unexpected TCP reply: %d bytes, %v", n, err)
+		}
 	case "origin":
 		conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.ParseIP("198.19.0.2"), Port: 47891})
 		if err != nil {
@@ -213,7 +258,7 @@ func TestKernelRouteUsageTrafficPeer(t *testing.T) {
 
 func TestKernelRouteUsageCountsOnlyForwardedDNAT(t *testing.T) { verifyKernelRouteDNAT(t, false) }
 
-func TestKernelStrictRouteDNATStopsAt100Bytes(t *testing.T) { verifyKernelRouteDNAT(t, true) }
+func TestKernelStrictRouteDNATStopsAtAllowance(t *testing.T) { verifyKernelRouteDNAT(t, true) }
 
 func verifyKernelRouteDNAT(t *testing.T, strict bool) {
 	t.Helper()
@@ -245,7 +290,7 @@ func verifyKernelRouteDNAT(t *testing.T, strict bool) {
 		run("-n", peer.name, "link", "set", peer.remote, "up")
 		run("-n", peer.name, "route", "add", "default", "via", peer.network+".1")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	n, err := NewNFT()
 	if err != nil {
@@ -342,6 +387,7 @@ func verifyKernelRouteDNAT(t *testing.T, strict bool) {
 		if err != nil || up != 50 || down != 50 {
 			t.Fatalf("wrong post-restart counters: %d/%d %v", up, down, err)
 		}
+		verifyKernelStrictTCPRoute(t, ctx, restarted, lease, grant.ClientIP)
 		return
 	}
 	if err := n.SampleRouteUsage(ctx, outbox, "edge-test"); err != nil {
@@ -352,5 +398,44 @@ func verifyKernelRouteDNAT(t *testing.T, strict bool) {
 	if err != nil || len(reports) != 1 || reports[0].EntitlementID != grant.EntitlementID ||
 		reports[0].UploadedBytes != packetBytes || reports[0].DownloadedBytes != packetBytes {
 		t.Fatalf("reports = %+v, want one routed bidirectional exchange, err = %v", reports, err)
+	}
+}
+
+func verifyKernelStrictTCPRoute(t *testing.T, ctx context.Context, n *NFT, lease client.Lease, ip string) {
+	t.Helper()
+	id := uuid.New()
+	const allowance = 512
+	matches := [][]expr.Any{n.routeUsageMatch(lease, ip, "tcp", false), n.routeUsageMatch(lease, ip, "tcp", true)}
+	if err := installRouteQuota(n.table, n.quotaChain, id, allowance, time.Now().Add(20*time.Second), matches, []bool{false, true}, false); err != nil {
+		t.Fatal(err)
+	}
+	peer := func(namespace, role string) *exec.Cmd {
+		cmd := exec.CommandContext(ctx, "ip", "netns", "exec", namespace, os.Args[0], "-test.run=^TestKernelRouteUsageTrafficPeer$")
+		cmd.Env = append(os.Environ(), "WRAPLINK_USAGE_TRAFFIC_PEER="+role)
+		return cmd
+	}
+	origin := peer("usage-origin", "origin-tcp")
+	stdout, err := origin.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	origin.Stderr = os.Stderr
+	if err := origin.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = origin.Process.Kill(); _ = origin.Wait() }()
+	line, err := bufio.NewReader(stdout).ReadString('\n')
+	if err != nil || strings.TrimSpace(line) != "usage origin ready" {
+		t.Fatalf("TCP origin startup = %q, err = %v", line, err)
+	}
+	if output, err := peer("usage-client", "client-tcp").CombinedOutput(); err != nil {
+		t.Fatalf("TCP client: %v: %s", err, output)
+	}
+	if err := origin.Wait(); err != nil {
+		t.Fatalf("TCP origin: %v", err)
+	}
+	up, down, err := stopRouteQuota(n.table, id, allowance, false)
+	if err != nil || up == 0 || down == 0 || up+down > allowance {
+		t.Fatalf("TCP admitted counters: %d/%d %v", up, down, err)
 	}
 }
