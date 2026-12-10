@@ -75,6 +75,20 @@ func main() {
 	if err := dataplaneManager.EnableIPv6Routes(cfg.Backend.RoutePublicIPs); err != nil {
 		log.Fatalf("initialize IPv6 route dataplane: %v", err)
 	}
+	routeSharedQuota := os.Getenv("WRAPLINK_ROUTE_SHARED_QUOTA") == "true"
+	if routeSharedQuota {
+		if os.Getenv("WRAPLINK_SHARED_ALLOCATIONS_ENABLED") != "true" || cfg.Backend.RouteUsageEnabled || cfg.Edge.LocalOutputDNAT {
+			log.Fatal("route shared quota requires shared allocations with legacy route usage and local OUTPUT disabled")
+		}
+		if err := dataplaneManager.EnableRouteQuota(cfg.Backend.RoutePublicIPs); err != nil {
+			log.Fatalf("install strict route quota guards: %v", err)
+		}
+	}
+
+	sharedQuota := (cfg.Agent.Capacity.Route == 0 || routeSharedQuota) &&
+		(!cfg.Edge.SNI.Enabled || os.Getenv("WRAPLINK_SNI_SHARED_QUOTA") == "true")
+	dnsClient.SetSharedQuota(sharedQuota)
+
 	dataplaneManager.ConfigureRouteEgress(cfg.Edge.AutoRouteEgress, cfg.Edge.RouteEgress, cfg.Backend.RoutePublicIPs)
 
 	service := agent.New(
@@ -97,6 +111,7 @@ func main() {
 		if err != nil {
 			log.Fatalf("initialize shared allocations: %v", err)
 		}
+		shared.SetSharedQuota(sharedQuota)
 		service.SetSharedAllocations(shared)
 		log.Printf("shared backend allocation lifecycle enabled")
 	}
@@ -184,6 +199,30 @@ func main() {
 			for {
 				if _, err := sender.Flush(ctx); err != nil && ctx.Err() == nil {
 					log.Printf("usage delivery failed; will retry: %v", err)
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+				}
+			}
+		}()
+	}
+
+	if routeSharedQuota {
+		if usageOutbox == nil || usageClient.AgentToken == "" || !strings.HasPrefix(cfg.Backend.URL, "https://") {
+			log.Fatal("route shared quota requires the usage outbox, HTTPS and the session agent token")
+		}
+		boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+		if err != nil {
+			log.Fatalf("read route quota boot identity: %v", err)
+		}
+		go func() {
+			ticker := time.NewTicker(10 * time.Second)
+			defer ticker.Stop()
+			for {
+				if err := dataplaneManager.RefreshRouteQuota(ctx, usageClient, usageOutbox, cfg.Agent.ID, strings.TrimSpace(string(boot))); err != nil && ctx.Err() == nil {
+					log.Printf("Full Route allowance refresh: %v", err)
 				}
 				select {
 				case <-ctx.Done():

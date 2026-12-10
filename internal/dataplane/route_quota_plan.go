@@ -17,7 +17,7 @@ func routeQuotaName(id uuid.UUID) string {
 // routeQuotaRules builds rules for a dedicated strict enforcement chain.
 // The caller must install the named quota object, kernel-backed expiry gate
 // and returned rule pairs atomically. These rules alone do not enable strict forwarding.
-func routeQuotaRules(table *nftables.Table, chain *nftables.Chain, id uuid.UUID, matches [][]expr.Any, replies []bool, expiryGate []expr.Any) ([]*nftables.Rule, error) {
+func routeQuotaRules(table *nftables.Table, chain *nftables.Chain, id uuid.UUID, matches [][]expr.Any, replies []bool, expiryGate []expr.Any, unlimited bool) ([]*nftables.Rule, error) {
 	if table == nil || chain == nil || id == uuid.Nil || len(matches) == 0 || len(replies) != len(matches) || len(expiryGate) == 0 {
 		return nil, fmt.Errorf("invalid route quota plan")
 	}
@@ -29,8 +29,10 @@ func routeQuotaRules(table *nftables.Table, chain *nftables.Chain, id uuid.UUID,
 		}
 		expressions := append([]expr.Any(nil), match...)
 		expressions = append(expressions, expiryGate...)
+		if !unlimited {
+			expressions = append(expressions, &expr.Objref{Type: int(nftables.ObjTypeQuota), Name: name})
+		}
 		expressions = append(expressions,
-			&expr.Objref{Type: int(nftables.ObjTypeQuota), Name: name},
 			&expr.Objref{Type: int(nftables.ObjTypeCounter), Name: routeQuotaCounterName(id, replies[i])},
 			&expr.Verdict{Kind: expr.VerdictReturn},
 		)

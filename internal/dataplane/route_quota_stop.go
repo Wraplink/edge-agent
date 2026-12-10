@@ -11,7 +11,7 @@ import (
 // stopRouteQuota disables admission without removing fallback drops or
 // accounting objects. Callers must serialize this with installation and
 // persist the returned counters before settlement or object removal.
-func stopRouteQuota(table *nftables.Table, id uuid.UUID, reserved uint64) (upload, download uint64, err error) {
+func stopRouteQuota(table *nftables.Table, id uuid.UUID, reserved uint64, unlimited bool) (upload, download uint64, err error) {
 	if table == nil || id == uuid.Nil || reserved == 0 {
 		return 0, 0, fmt.Errorf("invalid route quota stop")
 	}
@@ -49,7 +49,7 @@ func stopRouteQuota(table *nftables.Table, id uuid.UUID, reserved uint64) (uploa
 			download, haveDownload = counter.Bytes, true
 		}
 	}
-	if !haveUpload || !haveDownload || upload > reserved || download > reserved-upload {
+	if !haveUpload || !haveDownload || (!unlimited && (upload > reserved || download > reserved-upload)) {
 		return 0, 0, fmt.Errorf("missing or inconsistent route quota counters")
 	}
 	return upload, download, nil
