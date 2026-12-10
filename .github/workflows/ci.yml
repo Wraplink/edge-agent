@@ -43,4 +43,4 @@ jobs:
       - name: Verify TCP and UDP nftables quotas in an isolated namespace
         run: |
           go test -c ./internal/dataplane -o "$RUNNER_TEMP/route-quota.test"
-          sudo unshare --net sh -c 'ip link set lo up && WRAPLINK_KERNEL_TEST=1 "$1" -test.run "^TestKernelRouteQuotaStops" -test.v' sh "$RUNNER_TEMP/route-quota.test"
+          sudo unshare --net --mount --propagation private sh -c 'ip link set lo up && sysctl -w net.ipv4.ip_forward=1 && WRAPLINK_KERNEL_TEST=1 "$1" -test.run "^TestKernel(RouteQuotaStops|StrictRouteDNATStopsAt100Bytes)" -test.v' sh "$RUNNER_TEMP/route-quota.test"

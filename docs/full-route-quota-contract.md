@@ -1,4 +1,4 @@
-# Full Route shared allowance contract (implementation pending)
+# Full Route shared allowance contract (opt-in staging)
 
 Full Route must not use post-forwarding reports as authorization. The existing
 route_accounting FORWARD chain is observational, and prerouting entitlement
@@ -53,5 +53,4 @@ reported counters. Repeat with concurrent SNI and Proxy reservations against
 one subscription. Unlimited plans must report actual usage without a data cap.
 Test duplicate settlement, journal recovery and missing kernel counters.
 
-This document is a design and test contract, not evidence that strict Full
-Route enforcement is implemented. Keep the production release gate closed.
+Opt-in staging now installs a dedicated strict guard, a shared kernel quota per route allowance, and boot-aware settlement journals. The isolated UDP DNAT test uses a 100-byte lease and verifies that direct traffic to the same origin remains unaffected. The production gate stays closed until mixed-node admission and reconciliation for missing counters are verified.

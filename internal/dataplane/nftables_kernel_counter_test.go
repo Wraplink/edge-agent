@@ -18,6 +18,7 @@ import (
 
 	"github.com/google/nftables"
 	"github.com/google/nftables/expr"
+	"github.com/google/uuid"
 	"golang.org/x/sys/unix"
 )
 
@@ -187,12 +188,22 @@ func TestKernelRouteUsageTrafficPeer(t *testing.T) {
 		}
 		defer conn.Close()
 		_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
-		if _, err := conn.Write([]byte("usage")); err != nil {
+		message := os.Getenv("WRAPLINK_USAGE_PAYLOAD")
+		if message == "" {
+			message = "usage"
+		}
+		if _, err := conn.Write([]byte(message)); err != nil {
 			t.Fatal(err)
 		}
 		buf := make([]byte, 64)
 		n, err := conn.Read(buf)
-		if err != nil || string(buf[:n]) != "usage" {
+		if os.Getenv("WRAPLINK_USAGE_EXPECT_DROP") == "1" {
+			if failure, ok := err.(net.Error); !ok || !failure.Timeout() {
+				t.Fatalf("expected no reply, got %q: %v", buf[:n], err)
+			}
+			return
+		}
+		if err != nil || string(buf[:n]) != message {
 			t.Fatalf("probe reply = %q, err = %v", buf[:n], err)
 		}
 	default:
@@ -200,7 +211,12 @@ func TestKernelRouteUsageTrafficPeer(t *testing.T) {
 	}
 }
 
-func TestKernelRouteUsageCountsOnlyForwardedDNAT(t *testing.T) {
+func TestKernelRouteUsageCountsOnlyForwardedDNAT(t *testing.T) { verifyKernelRouteDNAT(t, false) }
+
+func TestKernelStrictRouteDNATStopsAt100Bytes(t *testing.T) { verifyKernelRouteDNAT(t, true) }
+
+func verifyKernelRouteDNAT(t *testing.T, strict bool) {
+	t.Helper()
 	if os.Getenv("WRAPLINK_KERNEL_TEST") != "1" || os.Geteuid() != 0 {
 		t.Skip("requires CAP_NET_ADMIN and isolated network namespaces")
 	}
@@ -221,6 +237,7 @@ func TestKernelRouteUsageCountsOnlyForwardedDNAT(t *testing.T) {
 		run("netns", "add", peer.name)
 		t.Cleanup(func() { _ = exec.Command("ip", "netns", "del", peer.name).Run() })
 		run("link", "add", peer.edge, "type", "veth", "peer", "name", peer.remote)
+		t.Cleanup(func() { _ = exec.Command("ip", "link", "del", peer.edge).Run() })
 		run("link", "set", peer.remote, "netns", peer.name)
 		run("addr", "add", peer.network+".1/24", "dev", peer.edge)
 		run("link", "set", peer.edge, "up")
@@ -238,21 +255,42 @@ func TestKernelRouteUsageCountsOnlyForwardedDNAT(t *testing.T) {
 		n.conn.DelTable(n.table)
 		_ = n.conn.Flush()
 	}()
-	n.usageEnabled = true
+	n.usageEnabled = !strict
+	if strict {
+		if err := n.enableRouteQuota([]string{"198.18.0.1"}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	grant := client.AccessGrant{EntitlementID: "11111111-1111-4111-8111-111111111111", ClientIP: "198.18.0.2", ExpiresAt: time.Now().Add(time.Minute)}
 	if err := n.ReplaceAllowedSources(ctx, true, []client.AccessGrant{grant}); err != nil {
 		t.Fatal(err)
 	}
-	if err := n.AddRoute(ctx, client.Lease{ID: "usage-route", Type: "route", Address: "198.18.0.1",
-		DestinationIP: "198.19.0.2", Protocol: "udp", DestinationPortStart: 47891, DestinationPortEnd: 47891}); err != nil {
+	lease := client.Lease{ID: "usage-route", Type: "route", Address: "198.18.0.1",
+		DestinationIP: "198.19.0.2", Protocol: "tcp_udp", DestinationPortStart: 47891, DestinationPortEnd: 47891}
+	if err := n.AddRoute(ctx, lease); err != nil {
 		t.Fatal(err)
 	}
+	reservation := uuid.New()
+	if strict {
+		matches := [][]expr.Any{
+			n.routeUsageMatch(lease, grant.ClientIP, "udp", false),
+			n.routeUsageMatch(lease, grant.ClientIP, "udp", true),
+			n.routeUsageMatch(lease, grant.ClientIP, "tcp", false),
+			n.routeUsageMatch(lease, grant.ClientIP, "tcp", true),
+		}
+		if err := installRouteQuota(n.table, n.quotaChain, reservation, 100, time.Now().Add(20*time.Second), matches, []bool{false, true, false, true}, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	outbox, err := usage.OpenOutbox(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := n.SampleRouteUsage(ctx, outbox, "edge-test"); err != nil {
-		t.Fatal(err)
+	if !strict {
+		if err := n.SampleRouteUsage(ctx, outbox, "edge-test"); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	origin := exec.CommandContext(ctx, "ip", "netns", "exec", "usage-origin", os.Args[0], "-test.run=^TestKernelRouteUsageTrafficPeer$")
@@ -270,12 +308,36 @@ func TestKernelRouteUsageCountsOnlyForwardedDNAT(t *testing.T) {
 	if err != nil || strings.TrimSpace(line) != "usage origin ready" {
 		t.Fatalf("origin startup = %q, err = %v", line, err)
 	}
-	for _, target := range []string{"198.18.0.1", "198.19.0.2"} {
+	probeRoute := func(target string, drop bool) {
+		t.Helper()
 		probe := exec.CommandContext(ctx, "ip", "netns", "exec", "usage-client", os.Args[0], "-test.run=^TestKernelRouteUsageTrafficPeer$")
 		probe.Env = append(os.Environ(), "WRAPLINK_USAGE_TRAFFIC_PEER=client", "WRAPLINK_USAGE_TARGET="+target)
+		if strict {
+			probe.Env = append(probe.Env, "WRAPLINK_USAGE_PAYLOAD=0123456789012345678901")
+		}
+		if drop {
+			probe.Env = append(probe.Env, "WRAPLINK_USAGE_EXPECT_DROP=1")
+		}
 		if output, err := probe.CombinedOutput(); err != nil {
 			t.Fatalf("send traffic to %s: %v: %s", target, err, output)
 		}
+	}
+	probeRoute("198.18.0.1", false)
+	probeRoute("198.19.0.2", false)
+	if strict {
+		probeRoute("198.18.0.1", true)
+		restarted, err := NewNFT()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = restarted.enableRouteQuota([]string{"198.18.0.1"}); err != nil {
+			t.Fatal(err)
+		}
+		up, down, err := stopRouteQuota(restarted.table, reservation, 100, false)
+		if err != nil || up != 50 || down != 50 {
+			t.Fatalf("wrong post-restart counters: %d/%d %v", up, down, err)
+		}
+		return
 	}
 	if err := n.SampleRouteUsage(ctx, outbox, "edge-test"); err != nil {
 		t.Fatal(err)
