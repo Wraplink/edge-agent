@@ -326,13 +326,18 @@ func verifyKernelRouteDNAT(t *testing.T, strict bool) {
 	probeRoute("198.19.0.2", false)
 	if strict {
 		probeRoute("198.18.0.1", true)
+		if err := n.freezeQuotaRules(); err != nil {
+			t.Fatal(err)
+		}
+		probeRoute("198.18.0.1", true)
 		restarted, err := NewNFT()
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err = restarted.enableRouteQuota([]string{"198.18.0.1"}); err != nil {
+		if err = restarted.enableRouteQuota(nil); err != nil {
 			t.Fatal(err)
 		}
+		probeRoute("198.18.0.1", true)
 		up, down, err := stopRouteQuota(restarted.table, reservation, 100, false)
 		if err != nil || up != 50 || down != 50 {
 			t.Fatalf("wrong post-restart counters: %d/%d %v", up, down, err)

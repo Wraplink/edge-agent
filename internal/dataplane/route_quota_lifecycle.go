@@ -122,7 +122,7 @@ func (n *NFT) detachQuotaRules(conn *nftables.Conn, id string) error {
 	}
 	for _, rule := range rules {
 		tag := string(rule.UserData)
-		if strings.HasPrefix(tag, "wlquota_") && (id == "" || tag == id || tag == id+"_drop") {
+		if strings.HasPrefix(tag, "wlquota_") && !strings.HasPrefix(tag, "wlquota_guard:") && (id == "" || tag == id || tag == id+"_drop") {
 			if err := conn.DelRule(rule); err != nil {
 				return err
 			}
