@@ -17,9 +17,8 @@ import (
 
 // NewSNIForwarder binds both directions to the initial subscription and
 // reserves from the backend ledger before each write.
-func (c Client) NewSNIForwarder(ctx context.Context, outbox *Outbox, agent, ip string) func(io.Writer, []byte, bool) (int, error) {
+func (c Client) NewSNIForwarder(ctx context.Context, outbox *Outbox, agent, ip, subscription string) func(io.Writer, []byte, bool) (int, error) {
 	var mu sync.Mutex
-	var subscription string
 	var blocked bool
 	return func(dst io.Writer, data []byte, upload bool) (int, error) {
 		mu.Lock()
@@ -54,12 +53,11 @@ func (c Client) NewSNIForwarder(ctx context.Context, outbox *Outbox, agent, ip s
 		n := 0
 		var forwardErr error
 		switch {
-		case subscription != "" && subscription != lease.SubscriptionID:
+		case subscription != lease.SubscriptionID:
 			forwardErr = errors.New("SNI subscription changed")
 		case !time.Now().Before(lease.ExpiresAt):
 			forwardErr = errors.New("SNI bandwidth allowance expired")
 		default:
-			subscription = lease.SubscriptionID
 			forwardErr = c.allowance(ctx, agent, "activate", map[string]any{"id": id}, 204, nil)
 			if forwardErr == nil {
 				if !time.Now().Before(lease.ExpiresAt) {

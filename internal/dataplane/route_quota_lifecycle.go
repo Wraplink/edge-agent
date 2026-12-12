@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"net"
 	"strings"
@@ -245,6 +246,9 @@ func (n *NFT) finishRouteQuota(ctx context.Context, api usage.Client, outbox *us
 	}
 	if err := api.SettleRoute(ctx, agent, record.ID, record.Upload, record.Download); err != nil {
 		return err
+	}
+	if record.Upload > 0 || record.Download > 0 {
+		slog.Info("edge accounting sync", "agent", agent, "source", "edge-route", "submitted", 1, "uploaded_bytes", record.Upload, "downloaded_bytes", record.Download)
 	}
 	if err := n.deleteQuotaObjects(record.ID); err != nil {
 		return err

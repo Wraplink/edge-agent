@@ -55,7 +55,7 @@ func TestSharedSNIEnforcesAllowanceAndRecordsActualBytes(t *testing.T) {
 	}))
 	defer server.Close()
 	client := Client{URL: server.URL, AgentToken: "node-token", HTTP: server.Client()}
-	forward := client.NewSNIForwarder(t.Context(), outbox, "edge-test", "192.0.2.1")
+	forward := client.NewSNIForwarder(t.Context(), outbox, "edge-test", "192.0.2.1", "test-sub")
 	var dst bytes.Buffer
 	n, err := forward(&dst, []byte("abcd"), true)
 	if n != 2 || dst.String() != "ab" || !errors.Is(err, io.ErrShortWrite) {
@@ -132,5 +132,30 @@ func TestSNIJournalRequiresReceiptForInterruptedWrite(t *testing.T) {
 	}
 	if records, err := outbox.sniAllowances(); err != nil || len(records) != 0 {
 		t.Fatalf("audited checkpoint remained pending: %+v %v", records, err)
+	}
+}
+
+func TestSharedSNIRejectsReassignedIPBeforeFirstWrite(t *testing.T) {
+	outbox, err := OpenOutbox(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/reserve") {
+			t.Error("activated a different subscription")
+		}
+		var request struct{ ID string }
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+		}
+		w.WriteHeader(201)
+		_ = json.NewEncoder(w).Encode(map[string]any{"ID": request.ID, "SubscriptionID": "new", "Bytes": 1, "ExpiresAt": time.Now().Add(time.Minute)})
+	}))
+	defer server.Close()
+	client := Client{URL: server.URL, AgentToken: "test", HTTP: server.Client()}
+	forward := client.NewSNIForwarder(t.Context(), outbox, "test", "2001:db8::1", "old")
+	var dst bytes.Buffer
+	if n, err := forward(&dst, []byte("x"), true); n != 0 || err == nil || dst.Len() != 0 {
+		t.Fatal("forwarded across subscription change")
 	}
 }

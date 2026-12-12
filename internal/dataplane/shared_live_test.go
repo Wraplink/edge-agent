@@ -34,7 +34,8 @@ func TestLiveSharedQuotaNode(t *testing.T) {
 	defer cancel()
 	api := usage.Client{URL: os.Getenv("WRAPLINK_LIVE_QUOTA_BACKEND"), AgentToken: os.Getenv("WRAPLINK_LIVE_QUOTA_TOKEN")}
 	grant := client.AccessGrant{
-		ClientIP: "198.18.0.2", EntitlementID: os.Getenv("WRAPLINK_LIVE_QUOTA_ENTITLEMENT"),
+		ConnectionMode: os.Getenv("WRAPLINK_LIVE_QUOTA_MODE"),
+		ClientIP:       os.Getenv("WRAPLINK_LIVE_QUOTA_SNI_CLIENT"), EntitlementID: os.Getenv("WRAPLINK_LIVE_QUOTA_ENTITLEMENT"),
 		SubscriptionID: os.Getenv("WRAPLINK_LIVE_QUOTA_SUBSCRIPTION"), ExpiresAt: time.Now().Add(time.Minute),
 	}
 	journal := role
@@ -50,20 +51,24 @@ func TestLiveSharedQuotaNode(t *testing.T) {
 	}
 	switch role {
 	case "sni":
-		grant.ClientIP = os.Getenv("WRAPLINK_LIVE_QUOTA_SNI_CLIENT")
 		access := &sniproxy.Authorizer{}
 		if err := access.Replace(true, []client.AccessGrant{grant}); err != nil {
 			t.Fatal(err)
 		}
 		p := &sniproxy.Proxy{
-			Access: access, SharedForwarder: func(ctx context.Context, ip string) func(io.Writer, []byte, bool) (int, error) {
-				return api.NewSNIForwarder(ctx, outbox, os.Getenv("WRAPLINK_LIVE_QUOTA_AGENT"), ip)
+			Access: access, SharedForwarder: func(ctx context.Context, ip, subscription string) func(io.Writer, []byte, bool) (int, error) {
+				return api.NewSNIForwarder(ctx, outbox, os.Getenv("WRAPLINK_LIVE_QUOTA_AGENT"), ip, subscription)
 			},
 		}
-		if err := p.Register("echo.test", os.Getenv("WRAPLINK_LIVE_QUOTA_ORIGIN")); err != nil {
+		if grant.ConnectionMode == "gaming" {
+			p.GamingResolve = func(context.Context, string) (string, error) {
+				return os.Getenv("WRAPLINK_LIVE_QUOTA_ORIGIN"), nil
+			}
+			p.ReplaceBlockList(nil)
+		} else if err := p.Register("echo.test", os.Getenv("WRAPLINK_LIVE_QUOTA_ORIGIN")); err != nil {
 			t.Fatal(err)
 		}
-		listener, err := net.Listen("tcp4", ":8443")
+		listener, err := net.Listen("tcp", ":8443")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -88,7 +93,7 @@ func TestLiveSharedQuotaNode(t *testing.T) {
 	case "route":
 		runLiveQuotaRoute(t, ctx, work, api, outbox, grant)
 	case "recover":
-		n, err := NewNFT()
+		n, err := newNFT(liveFamily(), false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -100,7 +105,7 @@ func TestLiveSharedQuotaNode(t *testing.T) {
 			t.Fatal(err)
 		}
 	case "lost-start", "lose-counters":
-		n, err := NewNFT()
+		n, err := newNFT(liveFamily(), false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -142,6 +147,13 @@ func TestLiveSharedQuotaNode(t *testing.T) {
 	}
 }
 
+func liveFamily() nftables.TableFamily {
+	if os.Getenv("WRAPLINK_LIVE_QUOTA_IPV6") == "true" {
+		return nftables.TableFamilyIPv6
+	}
+	return nftables.TableFamilyIPv4
+}
+
 func runLiveQuotaRoute(t *testing.T, ctx context.Context, work string, api usage.Client, outbox *usage.Outbox, grant client.AccessGrant) {
 	t.Helper()
 	run := func(args ...string) {
@@ -150,21 +162,30 @@ func runLiveQuotaRoute(t *testing.T, ctx context.Context, work string, api usage
 			t.Fatalf("ip %v: %v: %s", args, err, output)
 		}
 	}
-	for _, peer := range []struct{ name, edge, remote, network string }{
-		{"usage-client", "wlc-edge", "wlc-peer", "198.18.0"},
-		{"usage-origin", "wlo-edge", "wlo-peer", "198.19.0"},
+	for _, peer := range []struct{ name, edge, remote, v4, v6 string }{
+		{"usage-client", "wlc-edge", "wlc-peer", "198.18.0", "fd42:18"},
+		{"usage-origin", "wlo-edge", "wlo-peer", "198.19.0", "fd42:19"},
 	} {
 		run("netns", "add", peer.name)
 		run("link", "add", peer.edge, "type", "veth", "peer", "name", peer.remote)
 		run("link", "set", peer.remote, "netns", peer.name)
-		run("addr", "add", peer.network+".1/24", "dev", peer.edge)
+		if liveFamily() == nftables.TableFamilyIPv6 {
+			run("addr", "add", peer.v6+"::1/64", "dev", peer.edge, "nodad")
+			run("-n", peer.name, "addr", "add", peer.v6+"::2/64", "dev", peer.remote, "nodad")
+		} else {
+			run("addr", "add", peer.v4+".1/24", "dev", peer.edge)
+			run("-n", peer.name, "addr", "add", peer.v4+".2/24", "dev", peer.remote)
+		}
 		run("link", "set", peer.edge, "up")
-		run("-n", peer.name, "addr", "add", peer.network+".2/24", "dev", peer.remote)
 		run("-n", peer.name, "link", "set", peer.remote, "up")
-		run("-n", peer.name, "route", "add", "default", "via", peer.network+".1")
+		if liveFamily() == nftables.TableFamilyIPv6 {
+			run("-n", peer.name, "-6", "route", "add", "default", "via", peer.v6+"::1")
+		} else {
+			run("-n", peer.name, "route", "add", "default", "via", peer.v4+".1")
+		}
 	}
 
-	n, err := NewNFT()
+	n, err := newNFT(liveFamily(), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,7 +207,7 @@ func runLiveQuotaRoute(t *testing.T, ctx context.Context, work string, api usage
 	// Measure forwarded bytes independently in a later netfilter hook. These
 	// counters do not participate in quota decisions or settlement.
 	conn := &nftables.Conn{}
-	table := conn.AddTable(&nftables.Table{Family: nftables.TableFamilyIPv4, Name: "release_measurement"})
+	table := conn.AddTable(&nftables.Table{Family: liveFamily(), Name: "release_measurement"})
 	forward := conn.AddChain(&nftables.Chain{
 		Name: "admitted", Table: table, Hooknum: nftables.ChainHookForward,
 		Priority: nftables.ChainPriorityRef(*nftables.ChainPriorityFilter + 1), Type: nftables.ChainTypeFilter,
@@ -231,7 +252,7 @@ func finishLiveRouteQuota(t *testing.T, ctx context.Context, work string, api us
 	if err := n.finishRouteQuota(ctx, api, outbox, agent, "isolated-live-kernel", records[0]); err != nil {
 		return err
 	}
-	rules, err := (&nftables.Conn{}).GetRules(&nftables.Table{Family: nftables.TableFamilyIPv4, Name: "release_measurement"}, &nftables.Chain{Name: "admitted"})
+	rules, err := (&nftables.Conn{}).GetRules(&nftables.Table{Family: liveFamily(), Name: "release_measurement"}, &nftables.Chain{Name: "admitted"})
 	if err != nil || len(rules) != 2 {
 		t.Fatalf("measurement rules: %v %v", rules, err)
 	}
@@ -248,8 +269,12 @@ func finishLiveRouteQuota(t *testing.T, ctx context.Context, work string, api us
 }
 
 func liveQuotaLease() client.Lease {
-	return client.Lease{ID: os.Getenv("WRAPLINK_LIVE_QUOTA_ALLOCATION"), Type: "route", Address: "198.18.0.1",
-		DestinationIP: "198.19.0.2", Protocol: "tcp_udp", DestinationPortStart: 47891, DestinationPortEnd: 47891}
+	edge, origin := "198.18.0.1", "198.19.0.2"
+	if liveFamily() == nftables.TableFamilyIPv6 {
+		edge, origin = "fd42:18::1", "fd42:19::2"
+	}
+	return client.Lease{ID: os.Getenv("WRAPLINK_LIVE_QUOTA_ALLOCATION"), Type: "route", Address: edge,
+		DestinationIP: origin, Protocol: "tcp_udp", DestinationPortStart: 47891, DestinationPortEnd: 47891}
 }
 
 func writeLiveQuotaFile(t *testing.T, work, name, value string) {

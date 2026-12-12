@@ -186,6 +186,17 @@ func Load(filename string) (Config, error) {
 	cfg.DNSControl.URL = strings.TrimRight(strings.TrimSpace(cfg.DNSControl.URL), "/")
 	cfg.Backend.URL = strings.TrimRight(strings.TrimSpace(cfg.Backend.URL), "/")
 	cfg.Backend.UsageOutboxDir = strings.TrimSpace(cfg.Backend.UsageOutboxDir)
+	// Existing standalone YAML predates the durable usage journal.
+	if cfg.Backend.UsageOutboxDir == "" {
+		cfg.Backend.UsageOutboxDir = strings.TrimSpace(os.Getenv("EDGE_USAGE_OUTBOX_DIR"))
+	}
+	if cfg.Backend.UsageIngestKey == "" {
+		cfg.Backend.UsageIngestKey = strings.TrimSpace(os.Getenv("NETWORK_USAGE_INGEST_KEY"))
+	}
+	if cfg.Backend.UsageOutboxDir == "" && (os.Getenv("WRAPLINK_REQUIRE_SHARED_EDGE_QUOTA") == "true" ||
+		os.Getenv("WRAPLINK_SNI_SHARED_QUOTA") == "true" || os.Getenv("WRAPLINK_ROUTE_SHARED_QUOTA") == "true") {
+		cfg.Backend.UsageOutboxDir = "/var/lib/edge-agent/usage"
+	}
 	cfg.Agent.ID = strings.TrimSpace(cfg.Agent.ID)
 	cfg.Agent.Region = strings.TrimSpace(cfg.Agent.Region)
 	cfg.Edge.SNI.ListenAddress = strings.TrimSpace(cfg.Edge.SNI.ListenAddress)
@@ -258,7 +269,8 @@ func (c Config) Validate() error {
 	if c.Backend.RouteUsageEnabled && (c.Backend.UsageOutboxDir == "" || strings.TrimSpace(c.Backend.UsageIngestKey) == "" || c.Agent.Capacity.Route <= 0) {
 		return fmt.Errorf("Full Route usage requires backend.usage_outbox_dir, backend.usage_ingest_key, and positive agent route capacity")
 	}
-	if c.Backend.UsageOutboxDir != "" && (c.Backend.URL == "" || c.Backend.UsageKey() == "") {
+	sharedSNI := os.Getenv("WRAPLINK_REQUIRE_SHARED_EDGE_QUOTA") == "true" || os.Getenv("WRAPLINK_SNI_SHARED_QUOTA") == "true"
+	if c.Backend.UsageOutboxDir != "" && (c.Backend.URL == "" || (c.Backend.UsageKey() == "" && !(sharedSNI && os.Getenv("WRAPLINK_SESSION_AGENT_TOKEN") != ""))) {
 		return fmt.Errorf("backend.url and a usage ingestion key are required when usage_outbox_dir is configured")
 	}
 	if c.OriginDNS.PublicURL != "" {
