@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -83,16 +84,29 @@ func (c Client) FlushSNIAllowances(ctx context.Context, outbox *Outbox, agent st
 		return err
 	}
 	var result error
+	var uploaded, downloaded int64
+	var submitted, failed int
+	defer func() {
+		if len(records) > 0 {
+			slog.Info("edge accounting sync", "agent", agent, "source", "edge-sni", "pending_before", len(records), "submitted", submitted, "retry", failed, "uploaded_bytes", uploaded, "downloaded_bytes", downloaded)
+		}
+	}()
 	for _, record := range records {
 		if ctx.Err() != nil {
 			return errors.Join(result, ctx.Err())
 		}
 		if record.Agent != agent {
+			failed++
 			result = errors.Join(result, fmt.Errorf("SNI allowance %s belongs to a different agent", record.ID))
 			continue
 		}
 		if err := c.flushSNIAllowance(ctx, outbox, record, observedAt); err != nil {
+			failed++
 			result = errors.Join(result, err)
+		} else if record.Confirmed {
+			submitted++
+			uploaded += int64(record.Upload)
+			downloaded += int64(record.Download)
 		}
 	}
 	return result

@@ -34,7 +34,8 @@ func TestLiveSharedQuotaNode(t *testing.T) {
 	defer cancel()
 	api := usage.Client{URL: os.Getenv("WRAPLINK_LIVE_QUOTA_BACKEND"), AgentToken: os.Getenv("WRAPLINK_LIVE_QUOTA_TOKEN")}
 	grant := client.AccessGrant{
-		ClientIP: "198.18.0.2", EntitlementID: os.Getenv("WRAPLINK_LIVE_QUOTA_ENTITLEMENT"),
+		ConnectionMode: os.Getenv("WRAPLINK_LIVE_QUOTA_MODE"),
+		ClientIP:       "198.18.0.2", EntitlementID: os.Getenv("WRAPLINK_LIVE_QUOTA_ENTITLEMENT"),
 		SubscriptionID: os.Getenv("WRAPLINK_LIVE_QUOTA_SUBSCRIPTION"), ExpiresAt: time.Now().Add(time.Minute),
 	}
 	journal := role
@@ -60,7 +61,12 @@ func TestLiveSharedQuotaNode(t *testing.T) {
 				return api.NewSNIForwarder(ctx, outbox, os.Getenv("WRAPLINK_LIVE_QUOTA_AGENT"), ip)
 			},
 		}
-		if err := p.Register("echo.test", os.Getenv("WRAPLINK_LIVE_QUOTA_ORIGIN")); err != nil {
+		if grant.ConnectionMode == "gaming" {
+			p.GamingResolve = func(context.Context, string) (string, error) {
+				return os.Getenv("WRAPLINK_LIVE_QUOTA_ORIGIN"), nil
+			}
+			p.ReplaceBlockList(nil)
+		} else if err := p.Register("echo.test", os.Getenv("WRAPLINK_LIVE_QUOTA_ORIGIN")); err != nil {
 			t.Fatal(err)
 		}
 		listener, err := net.Listen("tcp4", ":8443")

@@ -192,3 +192,21 @@ func TestBlockListTTLConfiguration(t *testing.T) {
 		})
 	}
 }
+
+func TestStandaloneAccountingWithExistingYAML(t *testing.T) {
+	t.Setenv("DNS_CONTROL_API_URL", "https://dns.example")
+	t.Setenv("DNS_CONTROL_API_TOKEN", "test")
+	t.Setenv("WRAPLINK_REQUIRE_SHARED_EDGE_QUOTA", "true")
+	t.Setenv("EDGE_USAGE_OUTBOX_DIR", "")
+	path := writeTestConfig(t, testConfig+"backend:\n  url: https://api.example\n  control_key: test\n")
+	for env, want := range map[string]string{"": "/var/lib/edge-agent/usage", "/custom": "/custom"} {
+		t.Setenv("EDGE_USAGE_OUTBOX_DIR", env)
+		cfg, err := Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Backend.UsageOutboxDir != want {
+			t.Fatal(cfg.Backend.UsageOutboxDir)
+		}
+	}
+}
