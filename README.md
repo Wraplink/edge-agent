@@ -43,6 +43,8 @@ bash scripts/deploy.sh
 
 The script validates that local configuration files exist and are readable and nonempty, validates Compose configuration, builds the local image, starts or recreates the service, waits for Compose startup and prints status. It does not create or overwrite configuration files, pull Git changes or remove volumes. Unlike Edge Proxy, the existing Edge Agent Compose file is build-only, so there is no registry-image option.
 
+For Origin DNS TLS, set `EDGE_ORIGIN_TLS_DIR=./tls` in .env.local (or use an absolute certificate directory), and install readable, nonempty fullchain.pem and privkey.pem there. The deploy script automatically includes docker-compose.tls.yml when this variable is set or either default certificate file exists. It validates both files before starting. Non-TLS nodes without these settings or files continue to use the base Compose file. Ensure certificate symlink targets are accessible inside the container.
+
 ## Upgrade
 
 Use a maintenance window: recreating the agent can interrupt active connections. Back up config.yml and .env.local securely outside the checkout, and record the current commit. Review changes to config.yml.example and platform compatibility before upgrading.
