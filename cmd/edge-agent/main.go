@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"flag"
+	"github.com/wraplink/edge-agent/internal/protection"
 	"io"
 	"log"
 	"net"
@@ -143,6 +144,12 @@ func main() {
 		syscall.SIGTERM,
 	)
 	defer cancel()
+	if err := protection.Start(ctx, "agent", cfg.Agent.ID, cfg.Backend.URL, cfg.Backend.ControlKey, dataplaneManager.RefreshContent); err != nil {
+		log.Fatalf("content protection configuration: %v", err)
+	}
+	if protection.Current() != nil {
+		go dataplaneManager.WatchContent(ctx)
+	}
 	startAccessDiagnostics(ctx, authorizer, cfg.Diagnostics)
 	if cfg.OriginDNS.Enabled {
 		if err := origindns.ValidateUpstreams(cfg.Edge.UpstreamDNS); err != nil {
@@ -279,6 +286,9 @@ func main() {
 			Access:             authorizer,
 			MaxConnections:     cfg.Edge.SNI.MaxConnections,
 			ClientHelloTimeout: cfg.Edge.SNI.ClientHelloTimeout,
+		}
+		if protection.Current() != nil {
+			go proxy.WatchContent(ctx)
 		}
 		if sniSharedQuota {
 			if usageOutbox == nil || usageClient.AgentToken == "" || !strings.HasPrefix(cfg.Backend.URL, "https://") {

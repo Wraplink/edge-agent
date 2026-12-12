@@ -219,6 +219,9 @@ func (n *NFT) ReplaceAllowedSources(
 			return err
 		}
 	}
+	if err := n.queueContent(grants, nil); err != nil {
+		return err
+	}
 	n.conn.FlushSet(n.entitledSet)
 	if len(elements) > 0 {
 		if err := n.conn.SetAddElements(n.entitledSet, elements); err != nil {
@@ -470,6 +473,9 @@ func (n *NFT) AddRoute(
 	if err := n.removeGuardRules(lease.ID); err != nil {
 		return fmt.Errorf("reconcile guards: %w", err)
 	}
+	if err := n.queueContent(n.usageGrants, &lease); err != nil {
+		return err
+	}
 	for _, guard := range n.makeGuardRules(lease.ID, edgeIP) {
 		n.conn.AddRule(guard)
 	}
@@ -543,7 +549,10 @@ func (n *NFT) RemoveRoute(
 		return err
 	}
 	delete(n.routes, lease.ID)
-	return nil
+	if err := n.queueContent(n.usageGrants, nil); err != nil {
+		return err
+	}
+	return n.conn.Flush()
 }
 
 // makeGuardRules installs fail-closed filtering before destination NAT. An
