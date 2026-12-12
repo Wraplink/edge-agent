@@ -27,7 +27,7 @@ FROM alpine:3.22
 RUN apk add --no-cache ca-certificates tzdata bash iproute2 iptables nftables util-linux \
     && addgroup -S -g 10001 app \
     && adduser -S -D -H -u 10001 -G app app \
-    && install -d -m 0700 -o 10001 -g 10001 /var/lib/edge-agent/usage
+    && install -d -m 0700 -o 10001 -g 10001 /var/lib/edge-agent/usage /var/lib/content-protection
 USER 10001:10001
 
 COPY --from=builder /out/edge-agent /edge-agent

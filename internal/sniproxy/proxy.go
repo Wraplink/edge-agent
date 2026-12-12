@@ -365,6 +365,9 @@ func (p *Proxy) handle(ctx context.Context, raw net.Conn) {
 		log.Printf("SNI reject: stage=block_policy domain=%q", serverName)
 		return
 	}
+	if p.contentDenied(host, serverName) {
+		return
+	}
 	dynamic := target == ""
 	var candidates []string
 	if dynamic {
@@ -388,6 +391,9 @@ func (p *Proxy) handle(ctx context.Context, raw net.Conn) {
 		}
 	}
 	validTarget := func(current string) bool {
+		if p.contentDenied(host, serverName) {
+			return false
+		}
 		if p.blockedLocked(serverName) {
 			return false
 		}

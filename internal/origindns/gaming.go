@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/binary"
+	"errors"
 	"fmt"
+	"github.com/wraplink/edge-agent/internal/protection"
 	"net"
 	"net/netip"
 	"strings"
@@ -35,16 +37,19 @@ func (r *GamingResolver) Resolve(ctx context.Context, name string) (string, erro
 	r.mu.Lock()
 	entry, found := r.cache[name]
 	r.mu.Unlock()
-	if found && time.Now().Before(entry.expires) && r.allowed(entry.address) {
+	if found && !protection.Current().Active("gaming") && time.Now().Before(entry.expires) && r.allowed(entry.address) {
 		return net.JoinHostPort(entry.address.String(), "443"), nil
 	}
 	for _, server := range r.Upstreams {
 		for _, kind := range []dnsmessage.Type{dnsmessage.TypeA, dnsmessage.TypeAAAA} {
 			address, ttl, err := r.lookup(ctx, server, name, kind)
+			if errors.Is(err, errContent) {
+				return "", err
+			}
 			if err != nil {
 				continue
 			}
-			if ttl > 0 {
+			if ttl > 0 && !protection.Current().Active("gaming") {
 				r.mu.Lock()
 				if r.cache == nil || len(r.cache) >= 4096 {
 					r.cache = make(map[string]gamingCacheEntry)
@@ -109,6 +114,8 @@ func (r *GamingResolver) allowed(address netip.Addr) bool {
 	return true
 }
 
+var errContent = errors.New("gaming alias denied")
+
 type gamingCacheEntry struct {
 	address netip.Addr
 	expires time.Time
@@ -164,6 +171,10 @@ func (r *GamingResolver) lookupCandidates(ctx context.Context, server, name stri
 			switch body := answer.Body.(type) {
 			case *dnsmessage.CNAMEResource:
 				next = body.CNAME.String()
+				decision := protection.Current().Check("gaming", next)
+				if decision.Deny || decision.Target != "" {
+					return nil, 0, errContent
+				}
 				ttl = min(ttl, answer.Header.TTL)
 			case *dnsmessage.AResource:
 				if kind == dnsmessage.TypeA {
@@ -207,7 +218,7 @@ func (r *GamingResolver) ResolveCandidates(ctx context.Context, name string) ([]
 	r.mu.Lock()
 	entry, found := r.candidateCache[name]
 	r.mu.Unlock()
-	if found && time.Now().Before(entry.expires) {
+	if found && !protection.Current().Active("gaming") && time.Now().Before(entry.expires) {
 		var targets []string
 		for _, address := range entry.addresses {
 			if r.allowed(address) {
@@ -226,6 +237,9 @@ func (r *GamingResolver) ResolveCandidates(ctx context.Context, name string) ([]
 	for _, kind := range []dnsmessage.Type{dnsmessage.TypeA, dnsmessage.TypeAAAA} {
 		for _, server := range r.Upstreams {
 			addresses, answerTTL, err := r.lookupCandidates(ctx, server, name, kind)
+			if errors.Is(err, errContent) {
+				return nil, err
+			}
 			if err != nil {
 				lastErr = fmt.Errorf("upstream %s type %v: %w", server, kind, err)
 				continue
@@ -244,7 +258,7 @@ func (r *GamingResolver) ResolveCandidates(ctx context.Context, name string) ([]
 	if len(targets) == 0 {
 		return nil, fmt.Errorf("no permitted gaming origin: %v", lastErr)
 	}
-	if ttl > 0 {
+	if ttl > 0 && !protection.Current().Active("gaming") {
 		r.mu.Lock()
 		if r.candidateCache == nil || len(r.candidateCache) >= 4096 {
 			r.candidateCache = make(map[string]gamingCandidateEntry)
