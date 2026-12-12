@@ -299,8 +299,8 @@ func main() {
 			if usageOutbox == nil || usageClient.AgentToken == "" || !strings.HasPrefix(cfg.Backend.URL, "https://") {
 				log.Fatal("SNI shared quota requires the usage outbox, HTTPS and the session agent token")
 			}
-			proxy.SharedForwarder = func(ctx context.Context, ip string) func(io.Writer, []byte, bool) (int, error) {
-				return usageClient.NewSNIForwarder(ctx, usageOutbox, cfg.Agent.ID, ip)
+			proxy.SharedForwarder = func(ctx context.Context, ip, subscription string) func(io.Writer, []byte, bool) (int, error) {
+				return usageClient.NewSNIForwarder(ctx, usageOutbox, cfg.Agent.ID, ip, subscription)
 			}
 		}
 

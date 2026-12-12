@@ -47,7 +47,7 @@ type UsageObserver func(SessionUsage)
 // Dynamic destinations require explicit gaming authorization and a configured resolver.
 type Proxy struct {
 	OnUsage            UsageObserver
-	SharedForwarder    func(context.Context, string) func(io.Writer, []byte, bool) (int, error)
+	SharedForwarder    func(context.Context, string, string) func(io.Writer, []byte, bool) (int, error)
 	OnSessionStart     SessionStartObserver
 	OnSessionEnd       SessionEndObserver
 	PersistUsage       func(SessionUsage) error
@@ -327,7 +327,8 @@ func (p *Proxy) Serve(ctx context.Context, listeners ...net.Listener) error {
 func (p *Proxy) handle(ctx context.Context, raw net.Conn) {
 	defer raw.Close()
 	host, _, err := net.SplitHostPort(raw.RemoteAddr().String())
-	if err != nil || !p.Access.Allowed(host) {
+	subscription, allowed := p.Access.authorize(host)
+	if err != nil || !allowed || (p.SharedForwarder != nil && subscription == "") {
 		log.Printf("SNI reject: stage=authorization")
 		return
 	}
@@ -496,7 +497,7 @@ func (p *Proxy) handle(ctx context.Context, raw net.Conn) {
 	}
 	var shared func(io.Writer, []byte, bool) (int, error)
 	if p.SharedForwarder != nil {
-		shared = p.SharedForwarder(ctx, host)
+		shared = p.SharedForwarder(ctx, host, subscription)
 	}
 
 	// Serializes forwarding writes with periodic checkpoints. Both directions

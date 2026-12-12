@@ -57,8 +57,8 @@ func TestLiveSharedQuotaNode(t *testing.T) {
 			t.Fatal(err)
 		}
 		p := &sniproxy.Proxy{
-			Access: access, SharedForwarder: func(ctx context.Context, ip string) func(io.Writer, []byte, bool) (int, error) {
-				return api.NewSNIForwarder(ctx, outbox, os.Getenv("WRAPLINK_LIVE_QUOTA_AGENT"), ip)
+			Access: access, SharedForwarder: func(ctx context.Context, ip, subscription string) func(io.Writer, []byte, bool) (int, error) {
+				return api.NewSNIForwarder(ctx, outbox, os.Getenv("WRAPLINK_LIVE_QUOTA_AGENT"), ip, subscription)
 			},
 		}
 		if grant.ConnectionMode == "gaming" {
