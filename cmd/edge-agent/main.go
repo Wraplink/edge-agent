@@ -365,7 +365,6 @@ func main() {
 						if end > len(active) {
 							end = len(active)
 						}
-						now := time.Now().UTC()
 						batch := make([]sessioncontrol.SessionReport, 0, end-start)
 						for _, session := range active[start:end] {
 							batch = append(batch, sessioncontrol.SessionReport{
@@ -374,7 +373,8 @@ func main() {
 								Mode:           "sni",
 								Protocol:       "tcp",
 								ConnectedAt:    session.ConnectedAt,
-								LastActivityAt: maxSessionActivity(now, session.ConnectedAt),
+								LastActivityAt: maxSessionActivity(session.LastActivityAt, session.ConnectedAt),
+								UploadBytes:    session.UploadBytes, DownloadBytes: session.DownloadBytes,
 							})
 						}
 						if err := controller.ReportSessions(ctx, batch); err != nil && ctx.Err() == nil {

@@ -28,10 +28,13 @@ type SessionUsage struct {
 // ActiveSession describes an established, individually terminable SNI stream.
 // It does not claim a user or subscription identity.
 type ActiveSession struct {
-	ID          string
-	ClientIP    string
-	Domain      string
-	ConnectedAt time.Time
+	ID                         string
+	ClientIP                   string
+	Domain                     string
+	ConnectedAt                time.Time
+	LastActivityAt             time.Time
+	UploadBytes, DownloadBytes int64
+	meter                      *sessionMeter
 }
 
 type SessionStartObserver func(ActiveSession)
@@ -123,6 +126,13 @@ func (p *Proxy) ActiveSessions() []ActiveSession {
 	defer p.mu.RUnlock()
 	result := make([]ActiveSession, 0, len(p.sessionDetails))
 	for _, session := range p.sessionDetails {
+		if m := session.meter; m != nil {
+			m.mu.Lock()
+			session.LastActivityAt = m.lastWrite
+			session.UploadBytes = int64(m.uploaded)
+			session.DownloadBytes = int64(m.downloaded)
+			m.mu.Unlock()
+		}
 		result = append(result, session)
 	}
 	return result
@@ -452,7 +462,8 @@ func (p *Proxy) handle(ctx context.Context, raw net.Conn) {
 		p.sessionIDs = make(map[string]net.Conn)
 	}
 	startedAt := time.Now().UTC()
-	session := ActiveSession{ID: sessionID, ClientIP: host, Domain: serverName, ConnectedAt: startedAt}
+	meter := &sessionMeter{lastWrite: startedAt}
+	session := ActiveSession{meter: meter, ID: sessionID, ClientIP: host, Domain: serverName, ConnectedAt: startedAt}
 	if p.sessionDetails == nil {
 		p.sessionDetails = make(map[string]ActiveSession)
 	}
@@ -481,7 +492,7 @@ func (p *Proxy) handle(ctx context.Context, raw net.Conn) {
 	if p.SharedForwarder != nil {
 		shared = p.SharedForwarder(ctx, host)
 	}
-	meter := &sessionMeter{}
+
 	// Serializes forwarding writes with periodic checkpoints. Both directions
 	// share this gate so each checkpoint has a precise byte boundary.
 	var usageGate sync.RWMutex
