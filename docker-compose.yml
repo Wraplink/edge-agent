@@ -21,3 +21,7 @@ services:
       - .env.local
     volumes:
       - ./config.yml:/etc/edge-agent/config.yml:ro
+      - edgeusage:/var/lib/edge-agent/usage
+
+volumes:
+  edgeusage:

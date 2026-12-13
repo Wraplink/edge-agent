@@ -65,3 +65,40 @@ docker compose -f docker-compose.yml logs --tail=100 edge-agent
 ```
 
 The existing Compose file has no healthcheck, so successful startup is not proof of readiness. Verify agent registration and fresh heartbeats in the platform, expected capacities and IPs, and actual SNI or Full Route traffic from an authorized test client before admitting production traffic. Check nftables and usage accounting for Full Route nodes.
+
+## Metered Gaming and Developer edges
+
+Upgrade Backend first. Provision a unique session agent token and HTTPS Backend URL.
+Drain existing connections and legacy reports before switching a node. Set
+`WRAPLINK_REQUIRE_SHARED_EDGE_QUOTA=true` in its .env.local to require shared
+reservations for every enabled service. Route capacity also requires shared
+allocations, a control key, dedicated route addresses, legacy route reporting
+disabled and local OUTPUT DNAT off. Keep the existing per-service switches for
+staged deployments. The global requirement takes precedence.
+
+The standalone Compose volume persists /var/lib/edge-agent/usage. Existing
+config.yml files work without editing. An explicit backend.usage_outbox_dir
+takes precedence over EDGE_USAGE_OUTBOX_DIR and the shared quota default.
+Mount custom directories persistently. Never share a journal across agents.
+Before adding the volume on an existing host, preserve any journal in the old
+container and restore it under the same agent identity before resuming.
+Check startup accounting flags and edge accounting sync logs after a test
+transfer. An interrupted armed write or lost kernel counter requires audited
+reconciliation. Never delete an outstanding journal to release a hold.
+
+### Accounting preflight
+
+With the existing config.yml and .env.local preserved, run
+
+```sh
+docker compose --env-file .env.local build edge-agent
+docker compose --env-file .env.local run --rm --no-deps edge-agent -check-accounting
+```
+
+Deployment now runs this check before replacement. Enable strict mode after
+provisioning a separate session credential and shared allocation support.
+Legacy drain requires EDGE_USAGE_OUTBOX_DIR=/var/lib/edge-agent/usage and
+the matching NETWORK_USAGE_INGEST_KEY. Full Route drain also requires
+backend.route_usage_enabled in existing YAML. Keep the volume and the same
+agent ID through cutover. Unknown writes and lost counters require review
+in Backend's admin network usage holds endpoint.

@@ -4,6 +4,7 @@ dns_control:
   token: ${DNS_CONTROL_AGENT_TOKEN}
 
 backend:
+  route_usage_enabled: ${EDGE_ROUTE_USAGE_ENABLED}
   # Required when agent.capacity.route > 0. Must be reachable from the edge host.
   url: ${WRAPLINK_BACKEND_URL}
   control_key: ${NETWORK_CONTROL_KEY}

@@ -192,3 +192,58 @@ func TestBlockListTTLConfiguration(t *testing.T) {
 		})
 	}
 }
+
+func TestStandaloneAccountingWithExistingYAML(t *testing.T) {
+	t.Setenv("DNS_CONTROL_API_URL", "https://dns.example")
+	t.Setenv("DNS_CONTROL_API_TOKEN", "test")
+	t.Setenv("WRAPLINK_REQUIRE_SHARED_EDGE_QUOTA", "true")
+	t.Setenv("EDGE_USAGE_OUTBOX_DIR", "")
+	path := writeTestConfig(t, testConfig+"backend:\n  url: https://api.example\n  control_key: test\n")
+	for env, want := range map[string]string{"": "/var/lib/edge-agent/usage", "/custom": "/custom"} {
+		t.Setenv("EDGE_USAGE_OUTBOX_DIR", env)
+		cfg, err := Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Backend.UsageOutboxDir != want {
+			t.Fatal(cfg.Backend.UsageOutboxDir)
+		}
+	}
+}
+
+func TestAccountingPreflight(t *testing.T) {
+	var c Config
+	c.Edge.SNI.Enabled = true
+	c.Backend.URL = "https://backend.test"
+	t.Setenv("WRAPLINK_REQUIRE_SHARED_EDGE_QUOTA", "false")
+	if c.ValidateAccounting() == nil {
+		t.Fatal("unmetered SNI")
+	}
+	c.Backend.UsageOutboxDir = t.TempDir()
+	c.Backend.UsageIngestKey = strings.Repeat("a", 32)
+	if err := c.ValidateAccounting(); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("WRAPLINK_REQUIRE_SHARED_EDGE_QUOTA", "true")
+	t.Setenv("WRAPLINK_SESSION_AGENT_TOKEN", c.Backend.UsageIngestKey)
+	if c.ValidateAccounting() == nil {
+		t.Fatal("shared key reused")
+	}
+	t.Setenv("WRAPLINK_SESSION_AGENT_TOKEN", strings.Repeat("b", 32))
+	if err := c.ValidateAccounting(); err != nil {
+		t.Fatal(err)
+	}
+	c.Agent.Capacity.Route = 1
+	t.Setenv("WRAPLINK_SHARED_ALLOCATIONS_ENABLED", "false")
+	if c.ValidateAccounting() == nil {
+		t.Fatal("legacy allocation accepted")
+	}
+	t.Setenv("WRAPLINK_SHARED_ALLOCATIONS_ENABLED", "true")
+	if err := c.ValidateAccounting(); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("WRAPLINK_SNI_SHARED_QUOTA", "treu")
+	if c.ValidateAccounting() == nil {
+		t.Fatal("invalid flag")
+	}
+}

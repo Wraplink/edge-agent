@@ -14,15 +14,17 @@ import (
 // Authorizer maintains the currently valid source IP entitlements.
 // A zero-value Authorizer denies all clients.
 type Authorizer struct {
-	mu       sync.RWMutex
-	enforced bool
-	grants   map[string]time.Time
-	gaming   map[string]time.Time
-	version  uint64
+	mu            sync.RWMutex
+	enforced      bool
+	grants        map[string]time.Time
+	subscriptions map[string]string
+	gaming        map[string]time.Time
+	version       uint64
 }
 
 func (a *Authorizer) Replace(enforced bool, grants []client.AccessGrant) error {
 	next := make(map[string]time.Time, len(grants))
+	subscriptions := make(map[string]string, len(grants))
 	gaming := make(map[string]time.Time, len(grants))
 	restricted := make(map[string]bool, len(grants))
 	for _, grant := range grants {
@@ -31,6 +33,11 @@ func (a *Authorizer) Replace(enforced bool, grants []client.AccessGrant) error {
 			return fmt.Errorf("invalid client IP %q", grant.ClientIP)
 		}
 		key := ip.String()
+		if previous, ok := subscriptions[key]; ok && previous != grant.SubscriptionID {
+			subscriptions[key] = ""
+		} else {
+			subscriptions[key] = grant.SubscriptionID
+		}
 		if grant.ConnectionMode != "gaming" {
 			restricted[key] = true
 		} else if grant.ExpiresAt.After(gaming[key]) {
@@ -47,23 +54,27 @@ func (a *Authorizer) Replace(enforced bool, grants []client.AccessGrant) error {
 	a.gaming = gaming
 	a.enforced = enforced
 	a.grants = next
+	a.subscriptions = subscriptions
 	a.version++
 	a.mu.Unlock()
 	return nil
 }
 
 func (a *Authorizer) Allowed(ip string) bool {
+	_, ok := a.authorize(ip)
+	return ok
+}
+
+// Read the owner and expiry from the same grant snapshot before reading TLS.
+func (a *Authorizer) authorize(ip string) (string, bool) {
 	parsed := net.ParseIP(strings.TrimSpace(ip))
 	if parsed == nil {
-		return false
+		return "", false
 	}
+	key := parsed.String()
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	if !a.enforced {
-		return false
-	}
-	expiry, ok := a.grants[parsed.String()]
-	return ok && time.Now().Before(expiry)
+	return a.subscriptions[key], a.enforced && time.Now().Before(a.grants[key])
 }
 
 // GamingAllowed requires an explicit, unexpired gaming grant.

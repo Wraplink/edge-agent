@@ -38,6 +38,7 @@ func reportAlert(code, summary string) {
 
 func main() {
 	configFile := flag.String("config", "config.yml", "path to configuration file")
+	check := flag.Bool("check-accounting", false, "validate accounting without starting the agent")
 	flag.Parse()
 
 	cfg, err := config.Load(*configFile)
@@ -45,6 +46,28 @@ func main() {
 		log.Fatalf("load config: %v", err)
 	}
 
+	if err := cfg.ValidateAccounting(); err != nil {
+		log.Fatalf("accounting configuration: %v", err)
+	}
+	if cfg.Backend.UsageOutboxDir != "" {
+		if _, err := usage.OpenOutbox(cfg.Backend.UsageOutboxDir); err != nil {
+			log.Fatal(err)
+		}
+		file, err := os.CreateTemp(cfg.Backend.UsageOutboxDir, ".write-test-")
+		if err != nil {
+			log.Fatal(err)
+		}
+		if err := file.Close(); err != nil {
+			log.Fatal(err)
+		}
+		if err := os.Remove(file.Name()); err != nil {
+			log.Fatal(err)
+		}
+	}
+	if *check {
+		log.Print("accounting preflight passed")
+		return
+	}
 	log.Printf("edge-agent starting id=%s region=%s", cfg.Agent.ID, cfg.Agent.Region)
 	log.Printf("dns-control: %s", cfg.DNSControl.URL)
 	log.Printf("poll interval: %s", cfg.Agent.Interval)
@@ -76,7 +99,10 @@ func main() {
 	if err := dataplaneManager.EnableIPv6Routes(cfg.Backend.RoutePublicIPs); err != nil {
 		log.Fatalf("initialize IPv6 route dataplane: %v", err)
 	}
-	routeSharedQuota := os.Getenv("WRAPLINK_ROUTE_SHARED_QUOTA") == "true"
+	strict := os.Getenv("WRAPLINK_REQUIRE_SHARED_EDGE_QUOTA") == "true"
+	sniSharedQuota := os.Getenv("WRAPLINK_SNI_SHARED_QUOTA") == "true" || (strict && cfg.Edge.SNI.Enabled)
+	routeSharedQuota := os.Getenv("WRAPLINK_ROUTE_SHARED_QUOTA") == "true" || (strict && cfg.Agent.Capacity.Route > 0)
+	log.Printf("accounting agent=%s sni_shared=%t route_shared=%t legacy_route=%t outbox=%t", cfg.Agent.ID, sniSharedQuota, routeSharedQuota, cfg.Backend.RouteUsageEnabled, cfg.Backend.UsageOutboxDir != "")
 	if routeSharedQuota {
 		if os.Getenv("WRAPLINK_SHARED_ALLOCATIONS_ENABLED") != "true" || cfg.Backend.RouteUsageEnabled || cfg.Edge.LocalOutputDNAT {
 			log.Fatal("route shared quota requires shared allocations with legacy route usage and local OUTPUT disabled")
@@ -87,7 +113,7 @@ func main() {
 	}
 
 	sharedQuota := (cfg.Agent.Capacity.Route == 0 || routeSharedQuota) &&
-		(!cfg.Edge.SNI.Enabled || os.Getenv("WRAPLINK_SNI_SHARED_QUOTA") == "true")
+		(!cfg.Edge.SNI.Enabled || sniSharedQuota)
 	dnsClient.SetSharedQuota(sharedQuota)
 
 	dataplaneManager.ConfigureRouteEgress(cfg.Edge.AutoRouteEgress, cfg.Edge.RouteEgress, cfg.Backend.RoutePublicIPs)
@@ -191,7 +217,6 @@ func main() {
 		log.Printf("origin DNS API listening on %s (native TLS: %t)", listener.Addr(), cfg.OriginDNS.TLS.Enabled)
 	}
 
-	sniSharedQuota := os.Getenv("WRAPLINK_SNI_SHARED_QUOTA") == "true"
 	usageClient := usage.Client{URL: cfg.Backend.URL, Key: cfg.Backend.UsageKey(), AgentToken: os.Getenv("WRAPLINK_SESSION_AGENT_TOKEN")}
 	var usageOutbox *usage.Outbox
 	if cfg.Backend.UsageOutboxDir != "" {
@@ -294,8 +319,8 @@ func main() {
 			if usageOutbox == nil || usageClient.AgentToken == "" || !strings.HasPrefix(cfg.Backend.URL, "https://") {
 				log.Fatal("SNI shared quota requires the usage outbox, HTTPS and the session agent token")
 			}
-			proxy.SharedForwarder = func(ctx context.Context, ip string) func(io.Writer, []byte, bool) (int, error) {
-				return usageClient.NewSNIForwarder(ctx, usageOutbox, cfg.Agent.ID, ip)
+			proxy.SharedForwarder = func(ctx context.Context, ip, subscription string) (func(io.Writer, []byte, bool) (int, error), func()) {
+				return usageClient.NewSNIForwarder(ctx, usageOutbox, cfg.Agent.ID, ip, subscription)
 			}
 		}
 
@@ -341,8 +366,8 @@ func main() {
 					if err := persistUsage(measurement); err != nil {
 						// Session-close persistence is the last opportunity to
 						// enqueue this in-memory measurement. Never hide a loss.
-						log.Printf("CRITICAL: final SNI usage was not persisted: client_ip=%s uploaded=%d downloaded=%d err=%v",
-							measurement.ClientIP, measurement.UploadedBytes, measurement.DownloadedBytes, err)
+						log.Printf("CRITICAL: final SNI usage was not persisted: uploaded=%d downloaded=%d err=%v",
+							measurement.UploadedBytes, measurement.DownloadedBytes, err)
 						reportAlert("usage_persist_failed", "Final SNI usage measurement could not be persisted")
 					}
 				}

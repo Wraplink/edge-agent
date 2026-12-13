@@ -36,5 +36,7 @@ if [[ -n "$tls_dir" || -e ./tls/fullchain.pem || -L ./tls/fullchain.pem || -e ./
   compose+=(-f docker-compose.tls.yml)
 fi
 "${compose[@]}" config --quiet
-"${compose[@]}" up -d --build --wait --wait-timeout 120
+"${compose[@]}" build edge-agent
+"${compose[@]}" run --rm --no-deps edge-agent -config /etc/edge-agent/config.yml -check-accounting
+"${compose[@]}" up -d --no-build --wait --wait-timeout 120
 "${compose[@]}" ps

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -15,93 +16,149 @@ import (
 	"github.com/google/uuid"
 )
 
-// NewSNIForwarder binds both directions to the initial subscription and
-// reserves from the backend ledger before each write.
-func (c Client) NewSNIForwarder(ctx context.Context, outbox *Outbox, agent, ip string) func(io.Writer, []byte, bool) (int, error) {
+// Reuse one activated allowance across both directions for at most a second.
+// The journal is armed before every write and disarmed only after persisting
+// its exact result. A crash during a write still requires audited recovery.
+const sniChunk = 256 << 10
+
+func (c Client) NewSNIForwarder(ctx context.Context, outbox *Outbox, agent, ip, subscription string) (func(io.Writer, []byte, bool) (int, error), func()) {
 	var mu sync.Mutex
-	var subscription string
-	var blocked bool
-	return func(dst io.Writer, data []byte, upload bool) (int, error) {
+	var record sniAllowanceRecord
+	var remaining int
+	var deadline time.Time
+	var timer *time.Timer
+	var blocked error
+	save := func() error {
+		if err := outbox.saveSNIAllowance(record); err != nil {
+			blocked = err
+			return err
+		}
+		return nil
+	}
+	finish := func() error {
+		if blocked != nil || record.ID == "" {
+			return blocked
+		}
+		if timer != nil {
+			timer.Stop()
+		}
+		record.Confirmed = true
+		if err := save(); err != nil {
+			return err
+		}
+		record = sniAllowanceRecord{}
+		remaining = 0
+		return nil
+	}
+	closeChunk := func() {
 		mu.Lock()
 		defer mu.Unlock()
-		if blocked {
-			return 0, errors.New("SNI accounting unavailable")
+		if err := finish(); err != nil {
+			slog.Error("SNI checkpoint failed", "agent", agent)
 		}
-		if len(data) == 0 {
-			return 0, nil
-		}
-		if err := ctx.Err(); err != nil {
-			return 0, err
-		}
+	}
+	reserve := func() error {
 		id := uuid.NewString()
 		var lease struct {
-			ID             string
-			SubscriptionID string
-			Bytes          int64
-			ExpiresAt      time.Time
+			ID, SubscriptionID string
+			Bytes              int64
+			ExpiresAt          time.Time
 		}
-		if err := c.allowance(ctx, agent, "reserve", map[string]any{"id": id, "client_ip": ip, "bytes": len(data)}, 201, &lease); err != nil {
-			return 0, err
+		if err := c.allowance(ctx, agent, "reserve", map[string]any{"id": id, "client_ip": ip, "bytes": sniChunk}, 201, &lease); err != nil {
+			return err
 		}
-		if lease.ID != id || lease.SubscriptionID == "" || lease.Bytes < 1 || lease.Bytes > int64(len(data)) {
-			return 0, errors.New("invalid SNI bandwidth allowance")
+		if lease.ID != id || lease.SubscriptionID == "" || lease.Bytes < 1 || lease.Bytes > sniChunk || lease.ExpiresAt.IsZero() {
+			return errors.New("invalid SNI bandwidth allowance")
 		}
-		checkpoint := sniAllowanceRecord{ID: id, Agent: agent, ExpiresAt: lease.ExpiresAt}
-		if err := outbox.saveSNIAllowance(checkpoint); err != nil {
-			blocked = true
-			return 0, err
+		record = sniAllowanceRecord{ID: id, Agent: agent, ExpiresAt: lease.ExpiresAt}
+		if err := save(); err != nil {
+			return err
 		}
-		n := 0
-		var forwardErr error
-		switch {
-		case subscription != "" && subscription != lease.SubscriptionID:
-			forwardErr = errors.New("SNI subscription changed")
-		case !time.Now().Before(lease.ExpiresAt):
-			forwardErr = errors.New("SNI bandwidth allowance expired")
-		default:
-			subscription = lease.SubscriptionID
-			forwardErr = c.allowance(ctx, agent, "activate", map[string]any{"id": id}, 204, nil)
-			if forwardErr == nil {
-				if !time.Now().Before(lease.ExpiresAt) {
-					forwardErr = errors.New("SNI bandwidth allowance expired")
-				} else {
-					if conn, ok := dst.(interface{ SetWriteDeadline(time.Time) error }); ok {
-						forwardErr = conn.SetWriteDeadline(lease.ExpiresAt)
-						defer conn.SetWriteDeadline(time.Time{})
-					}
-					if forwardErr == nil {
-						checkpoint.Armed = true
-						if err := outbox.saveSNIAllowance(checkpoint); err != nil {
-							blocked = true
-							return 0, err
-						}
-						if time.Now().Before(lease.ExpiresAt) {
-							n, forwardErr = dst.Write(data[:int(lease.Bytes)])
-						} else {
-							forwardErr = errors.New("SNI bandwidth allowance expired")
-						}
-					}
-					if n < 0 || int64(n) > lease.Bytes {
-						return 0, errors.New("invalid SNI write count")
-					}
+		if subscription != lease.SubscriptionID {
+			return errors.New("SNI subscription changed")
+		}
+		if err := c.allowance(ctx, agent, "activate", map[string]any{"id": id}, 204, nil); err != nil {
+			return err
+		}
+		remaining = int(lease.Bytes)
+		deadline = time.Now().Add(time.Second)
+		if lease.ExpiresAt.Before(deadline) {
+			deadline = lease.ExpiresAt
+		}
+		timer = time.AfterFunc(time.Until(deadline), func() {
+			mu.Lock()
+			defer mu.Unlock()
+			if record.ID == id && finish() != nil {
+				slog.Error("SNI checkpoint failed", "agent", agent)
+			}
+		})
+		return nil
+	}
+	forward := func(dst io.Writer, data []byte, upload bool) (int, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		written := 0
+		for len(data) > 0 {
+			if blocked != nil {
+				return written, blocked
+			}
+			if err := ctx.Err(); err != nil {
+				return written, err
+			}
+			if !time.Now().Before(deadline) || remaining == 0 {
+				if err := finish(); err != nil {
+					return written, err
+				}
+				if err := reserve(); err != nil {
+					return written, errors.Join(err, finish())
 				}
 			}
+			if conn, ok := dst.(interface{ SetWriteDeadline(time.Time) error }); ok {
+				if err := conn.SetWriteDeadline(record.ExpiresAt); err != nil {
+					return written, err
+				}
+				defer conn.SetWriteDeadline(time.Time{})
+			}
+			record.Armed = true
+			if err := save(); err != nil {
+				return written, err
+			}
+			if !time.Now().Before(record.ExpiresAt) {
+				return written, errors.Join(errors.New("SNI bandwidth allowance expired"), finish())
+			}
+			size := min(len(data), remaining)
+			n, err := dst.Write(data[:size])
+			if n < 0 || n > size {
+				blocked = errors.New("invalid SNI write count")
+				return written, blocked
+			}
+			if upload {
+				record.Upload += n
+			} else {
+				record.Download += n
+			}
+			record.Armed = false
+			remaining -= n
+			written += n
+			data = data[n:]
+			if n < size && err == nil {
+				err = io.ErrShortWrite
+			}
+			if remaining == 0 || err != nil {
+				partial := record.Upload+record.Download < sniChunk
+				if err = errors.Join(err, finish()); err != nil {
+					return written, err
+				}
+				if partial && len(data) > 0 {
+					return written, io.ErrShortWrite
+				}
+			} else if err := save(); err != nil {
+				return written, err
+			}
 		}
-		checkpoint.Confirmed = true
-		if upload {
-			checkpoint.Upload = n
-		} else {
-			checkpoint.Download = n
-		}
-		if err := outbox.saveSNIAllowance(checkpoint); err != nil {
-			blocked = true
-			return n, err
-		}
-		if forwardErr == nil && n < len(data) {
-			forwardErr = io.ErrShortWrite
-		}
-		return n, forwardErr
+		return written, nil
 	}
+	return forward, closeChunk
 }
 
 func (c Client) allowance(ctx context.Context, agent, operation string, payload any, expected int, target any) error {
