@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -25,19 +26,19 @@ type sniAllowanceRecord struct {
 	Upload, Download int
 }
 
+// One forwarder owns each UUID and serializes its writes. Atomic rename
+// publishes complete versions. The single flush loop removes only final
+// records or expired records that can no longer admit writes. Independent
+// sockets must not serialize fsync on the legacy report sequence lock.
 func (o *Outbox) saveSNIAllowance(record sniAllowanceRecord) error {
 	data, err := json.Marshal(record)
 	if err != nil {
 		return err
 	}
-	o.mu.Lock()
-	defer o.mu.Unlock()
 	return o.replaceRouteFile(sniAllowancePrefix+record.ID, data)
 }
 
 func (o *Outbox) sniAllowances() ([]sniAllowanceRecord, error) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
 	files, err := os.ReadDir(o.dir)
 	if err != nil {
 		return nil, err
@@ -65,8 +66,6 @@ func (o *Outbox) sniAllowances() ([]sniAllowanceRecord, error) {
 }
 
 func (o *Outbox) removeSNIAllowance(id string) error {
-	o.mu.Lock()
-	defer o.mu.Unlock()
 	if err := os.Remove(filepath.Join(o.dir, sniAllowancePrefix+id)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
@@ -91,25 +90,36 @@ func (c Client) FlushSNIAllowances(ctx context.Context, outbox *Outbox, agent st
 			slog.Info("edge accounting sync", "agent", agent, "source", "edge-sni", "pending_before", len(records), "submitted", submitted, "retry", failed, "uploaded_bytes", uploaded, "downloaded_bytes", downloaded)
 		}
 	}()
+	var wg sync.WaitGroup
+	var stats sync.Mutex
+	slots := make(chan struct{}, 16)
 	for _, record := range records {
 		if ctx.Err() != nil {
-			return errors.Join(result, ctx.Err())
+			break
 		}
-		if record.Agent != agent {
-			failed++
-			result = errors.Join(result, fmt.Errorf("SNI allowance %s belongs to a different agent", record.ID))
-			continue
-		}
-		if err := c.flushSNIAllowance(ctx, outbox, record, observedAt); err != nil {
-			failed++
-			result = errors.Join(result, err)
-		} else if record.Confirmed {
-			submitted++
-			uploaded += int64(record.Upload)
-			downloaded += int64(record.Download)
-		}
+		slots <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			var err error
+			if record.Agent != agent {
+				err = fmt.Errorf("SNI allowance %s belongs to a different agent", record.ID)
+			} else {
+				err = c.flushSNIAllowance(ctx, outbox, record, observedAt)
+			}
+			stats.Lock()
+			defer stats.Unlock()
+			if err != nil {
+				failed++
+				result = errors.Join(result, err)
+			} else if record.Confirmed {
+				submitted++
+				uploaded += int64(record.Upload)
+				downloaded += int64(record.Download)
+			}
+		})
 	}
-	return result
+	wg.Wait()
+	return errors.Join(result, ctx.Err())
 }
 
 func (c Client) flushSNIAllowance(ctx context.Context, outbox *Outbox, record sniAllowanceRecord, observedAt time.Time) error {
