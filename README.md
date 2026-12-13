@@ -85,3 +85,20 @@ container and restore it under the same agent identity before resuming.
 Check startup accounting flags and edge accounting sync logs after a test
 transfer. An interrupted armed write or lost kernel counter requires audited
 reconciliation. Never delete an outstanding journal to release a hold.
+
+### Accounting preflight
+
+With the existing config.yml and .env.local preserved, run
+
+```sh
+docker compose --env-file .env.local build edge-agent
+docker compose --env-file .env.local run --rm --no-deps edge-agent -check-accounting
+```
+
+Deployment now runs this check before replacement. Enable strict mode after
+provisioning a separate session credential and shared allocation support.
+Legacy drain requires EDGE_USAGE_OUTBOX_DIR=/var/lib/edge-agent/usage and
+the matching NETWORK_USAGE_INGEST_KEY. Full Route drain also requires
+backend.route_usage_enabled in existing YAML. Keep the volume and the same
+agent ID through cutover. Unknown writes and lost counters require review
+in Backend's admin network usage holds endpoint.

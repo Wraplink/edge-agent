@@ -7,7 +7,9 @@ import (
 	"log/slog"
 	"math"
 	"net"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/nftables"
@@ -132,34 +134,92 @@ func (n *NFT) detachQuotaRules(conn *nftables.Conn, id string) error {
 	return nil
 }
 
-func (n *NFT) deleteQuotaObjects(id uuid.UUID) error {
+// Inventory immutable handles once per refresh. Deletion never uses this
+// snapshot for byte counts. Missing/stale handles cause a retry, never a reset.
+type quotaInventory struct {
+	rules     map[string][]*nftables.Rule
+	sets      map[string]*nftables.Set
+	objects   map[string]nftables.Obj
+	installed map[uuid.UUID]bool
+	settled   chan uuid.UUID
+}
+
+func (n *NFT) quotaInventory() (*quotaInventory, error) {
 	conn := &nftables.Conn{}
-	name := routeQuotaName(id)
-	if err := n.detachQuotaRules(conn, name); err != nil {
-		return err
+	rules, err := n.rulesInChain(n.quotaChain)
+	if err != nil {
+		return nil, err
 	}
 	sets, err := conn.GetSets(n.table)
 	if err != nil {
-		return err
-	}
-	for _, set := range sets {
-		if set.Name == name+"_expiry" {
-			conn.DelSet(set)
-		}
+		return nil, err
 	}
 	objects, err := conn.GetObjects(n.table)
 	if err != nil {
-		return err
+		return nil, err
+	}
+	idx := &quotaInventory{map[string][]*nftables.Rule{}, map[string]*nftables.Set{}, map[string]nftables.Obj{}, map[uuid.UUID]bool{}, nil}
+	for _, r := range rules {
+		name := strings.TrimSuffix(string(r.UserData), "_drop")
+		idx.rules[name] = append(idx.rules[name], r)
+	}
+	for _, set := range sets {
+		idx.sets[set.Name] = set
 	}
 	for _, object := range objects {
 		switch o := object.(type) {
 		case *nftables.QuotaObj:
-			if o.Name == name {
-				conn.DeleteObject(o)
-			}
+			idx.objects[o.Name] = o
 		case *nftables.CounterObj:
-			if o.Name == routeQuotaCounterName(id, false) || o.Name == routeQuotaCounterName(id, true) {
-				conn.DeleteObject(o)
+			idx.objects[o.Name] = o
+		}
+	}
+	return idx, nil
+}
+
+// Close gates in small batches to bound netlink acknowledgement buffers.
+// stopRouteQuota still verifies each gate before sampling live counters.
+func (idx *quotaInventory) closeGates(ids []uuid.UUID) error {
+	for len(ids) > 0 {
+		conn := &nftables.Conn{}
+		batch := min(len(ids), 16)
+		for _, id := range ids[:batch] {
+			if set := idx.sets[routeQuotaName(id)+"_expiry"]; set != nil {
+				conn.FlushSet(set)
+			}
+		}
+		if err := conn.Flush(); err != nil {
+			return err
+		}
+		ids = ids[batch:]
+	}
+	return nil
+}
+
+func (n *NFT) deleteQuotaObjects(idx *quotaInventory, ids ...uuid.UUID) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if idx == nil {
+		var err error
+		idx, err = n.quotaInventory()
+		if err != nil {
+			return err
+		}
+	}
+	conn := &nftables.Conn{}
+	for _, id := range ids {
+		name := routeQuotaName(id)
+		for _, r := range idx.rules[name] {
+			if err := conn.DelRule(r); err != nil {
+				return err
+			}
+		}
+		if set := idx.sets[name+"_expiry"]; set != nil {
+			conn.DelSet(set)
+		}
+		for _, key := range []string{name, routeQuotaCounterName(id, false), routeQuotaCounterName(id, true)} {
+			if obj := idx.objects[key]; obj != nil {
+				conn.DeleteObject(obj)
 			}
 		}
 	}
@@ -167,6 +227,8 @@ func (n *NFT) deleteQuotaObjects(id uuid.UUID) error {
 }
 
 func (m *Manager) RefreshRouteQuota(ctx context.Context, api usage.Client, outbox *usage.Outbox, agent, boot string) error {
+	m.quotaRefresh.Lock()
+	defer m.quotaRefresh.Unlock()
 	records, err := outbox.RouteAllowances()
 	if err != nil {
 		return err
@@ -182,44 +244,119 @@ func (m *Manager) RefreshRouteQuota(ctx context.Context, api usage.Client, outbo
 }
 
 func (n *NFT) refreshRouteQuota(ctx context.Context, api usage.Client, outbox *usage.Outbox, agent, boot string, records []usage.RouteAllowanceRecord) error {
+	// Never hold the access/revocation lock across backend round trips.
 	n.mu.Lock()
-	defer n.mu.Unlock()
 	if n.quotaChain == nil {
+		n.mu.Unlock()
 		return errors.New("route quota guards unavailable")
 	}
+	previous := make(map[string][]usage.RouteAllowanceRecord)
+	for _, r := range records {
+		if n.quotaAddresses[r.Address] {
+			previous[r.ClientIP] = append(previous[r.ClientIP], r)
+		}
+	}
+	grants := make(map[string]client.AccessGrant)
+	var leases []client.Lease
+	if n.accessConfigured && n.accessEnforced {
+		for _, g := range n.usageGrants {
+			grants[g.ClientIP] = g
+			if _, ok := previous[g.ClientIP]; !ok {
+				previous[g.ClientIP] = nil
+			}
+		}
+		for _, state := range n.routes {
+			if n.quotaAddresses[state.lease.Address] {
+				leases = append(leases, state.lease)
+			}
+		}
+	}
+	var idx *quotaInventory
+	var err error
+	if len(previous) > 0 {
+		idx, err = n.quotaInventory()
+	}
+	n.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if idx == nil {
+		return ctx.Err()
+	}
+	idx.settled = make(chan uuid.UUID, len(records))
+	// Preserve per-client settlement order. Bound simultaneous HTTP requests.
+	var wg sync.WaitGroup
 	var result error
-	blocked := make(map[string]bool)
-	for _, record := range records {
-		if !n.quotaAddresses[record.Address] {
-			continue
+	var resultMu sync.Mutex
+	slots := make(chan struct{}, 8)
+	clients := make([]string, 0, len(previous))
+	for ip := range previous {
+		clients = append(clients, ip)
+	}
+	for i, ip := range clients {
+		if i%cap(slots) == 0 {
+			var ids []uuid.UUID
+			for _, key := range clients[i:min(i+cap(slots), len(clients))] {
+				for _, r := range previous[key] {
+					if r.Armed && !r.Final && r.BootID == boot {
+						ids = append(ids, r.ID)
+					}
+				}
+			}
+			if err := idx.closeGates(ids); err != nil {
+				wg.Wait()
+				return err
+			}
 		}
-		if err := n.finishRouteQuota(ctx, api, outbox, agent, boot, record); err != nil {
+		pending := previous[ip]
+		if ctx.Err() != nil {
+			break
+		}
+		slots <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			var problem error
+			for _, r := range pending {
+				problem = errors.Join(problem, n.settleRouteQuota(ctx, api, outbox, agent, boot, r, idx))
+			}
+			if g, ok := grants[ip]; ok && problem == nil {
+				for _, l := range leases {
+					if problem = n.startIndexedQuota(ctx, api, outbox, agent, boot, l, g, idx); problem != nil {
+						break
+					}
+				}
+			}
+			if problem != nil {
+				resultMu.Lock()
+				result = errors.Join(result, problem)
+				resultMu.Unlock()
+			}
+		})
+	}
+	wg.Wait()
+	// Delete only acknowledged settlements. A failed batch retains every
+	// journal entry for idempotent retry against a fresh inventory.
+	close(idx.settled)
+	for len(idx.settled) > 0 {
+		var ids []uuid.UUID
+		for len(ids) < 8 && len(idx.settled) > 0 {
+			ids = append(ids, <-idx.settled)
+		}
+		if err := n.deleteQuotaObjects(idx, ids...); err != nil {
 			result = errors.Join(result, err)
-			blocked[record.ClientIP] = true
-		}
-	}
-	if !n.accessConfigured || !n.accessEnforced {
-		return result
-	}
-	for _, state := range n.routes {
-		lease := state.lease
-		if !n.quotaAddresses[lease.Address] {
 			continue
 		}
-		for _, grant := range n.usageGrants {
-			if blocked[grant.ClientIP] {
-				continue
-			}
-			if err := n.startRouteQuota(ctx, api, outbox, agent, boot, lease, grant); err != nil {
-				result = errors.Join(result, err)
-				blocked[grant.ClientIP] = true
-			}
+		for _, id := range ids {
+			result = errors.Join(result, outbox.RemoveRouteAllowance(id))
 		}
 	}
-	return result
+	return errors.Join(result, ctx.Err())
 }
 
 func (n *NFT) finishRouteQuota(ctx context.Context, api usage.Client, outbox *usage.Outbox, agent, boot string, record usage.RouteAllowanceRecord) error {
+	return n.settleRouteQuota(ctx, api, outbox, agent, boot, record, nil)
+}
+func (n *NFT) settleRouteQuota(ctx context.Context, api usage.Client, outbox *usage.Outbox, agent, boot string, record usage.RouteAllowanceRecord, idx *quotaInventory) error {
 	if !record.Final && !record.Armed {
 		// The journal is armed before the install call, so this state
 		// proves no permission was ever installed, even across a reboot.
@@ -250,7 +387,11 @@ func (n *NFT) finishRouteQuota(ctx context.Context, api usage.Client, outbox *us
 	if record.Upload > 0 || record.Download > 0 {
 		slog.Info("edge accounting sync", "agent", agent, "source", "edge-route", "submitted", 1, "uploaded_bytes", record.Upload, "downloaded_bytes", record.Download)
 	}
-	if err := n.deleteQuotaObjects(record.ID); err != nil {
+	if idx != nil {
+		idx.settled <- record.ID
+		return nil
+	}
+	if err := n.deleteQuotaObjects(nil, record.ID); err != nil {
 		return err
 	}
 	return outbox.RemoveRouteAllowance(record.ID)
@@ -263,13 +404,16 @@ func (n *NFT) recoverReconciledRoute(ctx context.Context, api usage.Client, outb
 	if err != nil || !reconciled {
 		return fmt.Errorf("route allowance %s requires reconciliation: %w", id, errors.Join(cause, err))
 	}
-	if err := n.deleteQuotaObjects(id); err != nil {
+	if err := n.deleteQuotaObjects(nil, id); err != nil {
 		return err
 	}
 	return outbox.RemoveRouteAllowance(id)
 }
 
 func (n *NFT) startRouteQuota(ctx context.Context, api usage.Client, outbox *usage.Outbox, agent, boot string, lease client.Lease, grant client.AccessGrant) error {
+	return n.startIndexedQuota(ctx, api, outbox, agent, boot, lease, grant, nil)
+}
+func (n *NFT) startIndexedQuota(ctx context.Context, api usage.Client, outbox *usage.Outbox, agent, boot string, lease client.Lease, grant client.AccessGrant, idx *quotaInventory) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -296,6 +440,15 @@ func (n *NFT) startRouteQuota(ctx context.Context, api usage.Client, outbox *usa
 	if err := api.ActivateRoute(ctx, agent, allowance.ID); err != nil {
 		record.Final = true
 		return errors.Join(err, outbox.SaveRouteAllowance(record))
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	state := n.routes[lease.ID]
+	if !n.accessConfigured || !n.accessEnforced || state == nil || state.lease != lease || !slices.ContainsFunc(n.usageGrants, func(g client.AccessGrant) bool {
+		return g.ClientIP == grant.ClientIP && g.SubscriptionID == grant.SubscriptionID && g.EntitlementID == grant.EntitlementID && !g.ExpiresAt.Before(grant.ExpiresAt)
+	}) {
+		record.Final = true
+		return errors.Join(errors.New("route authorization changed during reservation"), outbox.SaveRouteAllowance(record))
 	}
 	expires := allowance.ExpiresAt
 	if grant.ExpiresAt.Before(expires) {
@@ -324,7 +477,7 @@ func (n *NFT) startRouteQuota(ctx context.Context, api usage.Client, outbox *usa
 	}
 	// If kernel installation fails or its acknowledgement is lost, retain
 	// the journal and recover counters rather than assuming zero traffic.
-	return installRouteQuota(n.table, n.quotaChain, allowance.ID, allowance.Bytes, expires, matches, replies, allowance.Unlimited)
+	return installIndexedQuota(n.table, n.quotaChain, allowance.ID, allowance.Bytes, expires, matches, replies, allowance.Unlimited, idx)
 }
 
 func sameQuotaOwners(previous, next []client.AccessGrant, enforced bool) bool {

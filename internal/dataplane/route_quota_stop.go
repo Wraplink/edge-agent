@@ -32,24 +32,23 @@ func stopRouteQuota(table *nftables.Table, id uuid.UUID, reserved uint64, unlimi
 			return 0, 0, fmt.Errorf("disable route quota: %w", err)
 		}
 	}
-	objects, err := conn.GetObjects(table)
-	if err != nil {
-		return 0, 0, err
-	}
-	var haveUpload, haveDownload bool
-	for _, object := range objects {
-		counter, ok := object.(*nftables.CounterObj)
-		if !ok {
-			continue
+	for _, reply := range []bool{false, true} {
+		name := routeQuotaCounterName(id, reply)
+		obj, err := conn.GetObject(&nftables.CounterObj{Table: table, Name: name})
+		if err != nil {
+			return 0, 0, err
 		}
-		switch counter.Name {
-		case routeQuotaCounterName(id, false):
-			upload, haveUpload = counter.Bytes, true
-		case routeQuotaCounterName(id, true):
-			download, haveDownload = counter.Bytes, true
+		counter, ok := obj.(*nftables.CounterObj)
+		if !ok || counter.Name != name {
+			return 0, 0, fmt.Errorf("missing directional route counter")
+		}
+		if reply {
+			download = counter.Bytes
+		} else {
+			upload = counter.Bytes
 		}
 	}
-	if !haveUpload || !haveDownload || (!unlimited && (upload > reserved || download > reserved-upload)) {
+	if !unlimited && (upload > reserved || download > reserved-upload) {
 		return 0, 0, fmt.Errorf("missing or inconsistent route quota counters")
 	}
 	return upload, download, nil

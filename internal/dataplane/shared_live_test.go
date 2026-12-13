@@ -56,7 +56,7 @@ func TestLiveSharedQuotaNode(t *testing.T) {
 			t.Fatal(err)
 		}
 		p := &sniproxy.Proxy{
-			Access: access, SharedForwarder: func(ctx context.Context, ip, subscription string) func(io.Writer, []byte, bool) (int, error) {
+			Access: access, SharedForwarder: func(ctx context.Context, ip, subscription string) (func(io.Writer, []byte, bool) (int, error), func()) {
 				return api.NewSNIForwarder(ctx, outbox, os.Getenv("WRAPLINK_LIVE_QUOTA_AGENT"), ip, subscription)
 			},
 		}
@@ -130,7 +130,7 @@ func TestLiveSharedQuotaNode(t *testing.T) {
 		if err != nil || len(records) != 1 {
 			t.Fatalf("lost-counter fixture records: %+v %v", records, err)
 		}
-		if err := n.deleteQuotaObjects(records[0].ID); err != nil {
+		if err := n.deleteQuotaObjects(nil, records[0].ID); err != nil {
 			t.Fatal(err)
 		}
 		if err := n.finishRouteQuota(ctx, api, outbox, agent, "isolated-live-kernel", records[0]); err == nil || !strings.Contains(err.Error(), "requires reconciliation") {
@@ -224,7 +224,7 @@ func runLiveQuotaRoute(t *testing.T, ctx context.Context, work string, api usage
 	}
 
 	boot := "isolated-live-kernel"
-	if err := n.startRouteQuota(ctx, api, outbox, agent, boot, lease, grant); err != nil {
+	if err := n.refreshRouteQuota(ctx, api, outbox, agent, boot, nil); err != nil {
 		t.Fatal(err)
 	}
 	writeLiveQuotaFile(t, work, "route.ready", "")

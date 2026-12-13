@@ -15,7 +15,8 @@ import (
 )
 
 type Manager struct {
-	mu sync.Mutex
+	quotaRefresh sync.Mutex
+	mu           sync.Mutex
 
 	nft           *NFT
 	nftIPv6       *NFT

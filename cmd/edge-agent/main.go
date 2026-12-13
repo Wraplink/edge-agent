@@ -38,6 +38,7 @@ func reportAlert(code, summary string) {
 
 func main() {
 	configFile := flag.String("config", "config.yml", "path to configuration file")
+	check := flag.Bool("check-accounting", false, "validate accounting without starting the agent")
 	flag.Parse()
 
 	cfg, err := config.Load(*configFile)
@@ -45,6 +46,28 @@ func main() {
 		log.Fatalf("load config: %v", err)
 	}
 
+	if err := cfg.ValidateAccounting(); err != nil {
+		log.Fatalf("accounting configuration: %v", err)
+	}
+	if cfg.Backend.UsageOutboxDir != "" {
+		if _, err := usage.OpenOutbox(cfg.Backend.UsageOutboxDir); err != nil {
+			log.Fatal(err)
+		}
+		file, err := os.CreateTemp(cfg.Backend.UsageOutboxDir, ".write-test-")
+		if err != nil {
+			log.Fatal(err)
+		}
+		if err := file.Close(); err != nil {
+			log.Fatal(err)
+		}
+		if err := os.Remove(file.Name()); err != nil {
+			log.Fatal(err)
+		}
+	}
+	if *check {
+		log.Print("accounting preflight passed")
+		return
+	}
 	log.Printf("edge-agent starting id=%s region=%s", cfg.Agent.ID, cfg.Agent.Region)
 	log.Printf("dns-control: %s", cfg.DNSControl.URL)
 	log.Printf("poll interval: %s", cfg.Agent.Interval)
@@ -80,9 +103,6 @@ func main() {
 	sniSharedQuota := os.Getenv("WRAPLINK_SNI_SHARED_QUOTA") == "true" || (strict && cfg.Edge.SNI.Enabled)
 	routeSharedQuota := os.Getenv("WRAPLINK_ROUTE_SHARED_QUOTA") == "true" || (strict && cfg.Agent.Capacity.Route > 0)
 	log.Printf("accounting agent=%s sni_shared=%t route_shared=%t legacy_route=%t outbox=%t", cfg.Agent.ID, sniSharedQuota, routeSharedQuota, cfg.Backend.RouteUsageEnabled, cfg.Backend.UsageOutboxDir != "")
-	if (cfg.Edge.SNI.Enabled && cfg.Backend.UsageOutboxDir == "") || (cfg.Agent.Capacity.Route > 0 && !routeSharedQuota && !cfg.Backend.RouteUsageEnabled) {
-		log.Print("WARNING: unmetered edge service configured; enable shared quota before admitting billable traffic")
-	}
 	if routeSharedQuota {
 		if os.Getenv("WRAPLINK_SHARED_ALLOCATIONS_ENABLED") != "true" || cfg.Backend.RouteUsageEnabled || cfg.Edge.LocalOutputDNAT {
 			log.Fatal("route shared quota requires shared allocations with legacy route usage and local OUTPUT disabled")
@@ -299,7 +319,7 @@ func main() {
 			if usageOutbox == nil || usageClient.AgentToken == "" || !strings.HasPrefix(cfg.Backend.URL, "https://") {
 				log.Fatal("SNI shared quota requires the usage outbox, HTTPS and the session agent token")
 			}
-			proxy.SharedForwarder = func(ctx context.Context, ip, subscription string) func(io.Writer, []byte, bool) (int, error) {
+			proxy.SharedForwarder = func(ctx context.Context, ip, subscription string) (func(io.Writer, []byte, bool) (int, error), func()) {
 				return usageClient.NewSNIForwarder(ctx, usageOutbox, cfg.Agent.ID, ip, subscription)
 			}
 		}

@@ -144,3 +144,73 @@ func TestKernelRouteQuotaStopsEstablishedTCP(t *testing.T) {
 		t.Fatalf("incorrect admitted counters: %d/%d %v", up, down, err)
 	}
 }
+
+// Exercise the same inventory, expiry, directional counters and cleanup used
+// in refresh. No packet is sent to these fixture addresses.
+func TestKernelQuotaInventoryScale(t *testing.T) {
+	if os.Getenv("WRAPLINK_KERNEL_TEST") != "1" || os.Geteuid() != 0 {
+		t.Skip("requires isolated network namespace")
+	}
+	n, err := NewNFT()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		n.conn.DelTable(n.table)
+		if err := n.conn.Flush(); err != nil {
+			t.Error(err)
+		}
+	}()
+	if err := n.enableRouteQuota([]string{"198.18.0.1"}); err != nil {
+		t.Fatal(err)
+	}
+	baseline, err := n.quotaInventory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := make([]uuid.UUID, 1000)
+	start := time.Now()
+	for i := range ids {
+		ids[i] = uuid.New()
+		var matches [][]expr.Any
+		var replies []bool
+		for _, proto := range []string{"tcp", "udp"} {
+			for _, reply := range []bool{false, true} {
+				matches = append(matches, n.routeUsageMatch(liveQuotaLease(), net.IPv4(198, 18, byte(8+i/256), byte(i)).String(), proto, reply))
+				replies = append(replies, reply)
+			}
+		}
+		if err := installIndexedQuota(n.table, n.quotaChain, ids[i], 4096, time.Now().Add(45*time.Second), matches, replies, false, baseline); err != nil {
+			t.Fatal(i, err)
+		}
+	}
+	installed := time.Now()
+	idx, err := n.quotaInventory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := idx.closeGates(ids); err != nil {
+		t.Fatal(err)
+	}
+	for i, id := range ids {
+		if len(idx.rules[routeQuotaName(id)]) != 8 {
+			t.Fatal("missing quota rules", i)
+		}
+		if _, _, err := stopRouteQuota(n.table, id, 4096, false); err != nil {
+			t.Fatal(i, err)
+		}
+	}
+	for i := 0; i < len(ids); i += 8 {
+		if err := n.deleteQuotaObjects(idx, ids[i:min(i+8, len(ids))]...); err != nil {
+			t.Fatal(i, err)
+		}
+	}
+	end, err := n.quotaInventory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(baseline.rules) != len(end.rules) || len(baseline.objects) != len(end.objects) || len(baseline.sets) != len(end.sets) {
+		t.Fatal("residual rules, objects or expiry sets")
+	}
+	t.Logf("1000 allowances, 8000 rules: install %v, stop and clean %v", installed.Sub(start), time.Since(installed))
+}
