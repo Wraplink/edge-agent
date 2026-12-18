@@ -28,6 +28,7 @@ type SessionUsage struct {
 // ActiveSession describes an established, individually terminable SNI stream.
 // It does not claim a user or subscription identity.
 type ActiveSession struct {
+	origin                     string
 	ID                         string
 	ClientIP                   string
 	Domain                     string
@@ -435,6 +436,9 @@ func (p *Proxy) handle(ctx context.Context, raw net.Conn) {
 	defer cancelDial()
 	var upstream net.Conn
 	for i, candidate := range candidates {
+		if p.blockedOrigin(host, candidate) {
+			return
+		}
 		remaining := timeout
 		if deadline, ok := dialCtx.Deadline(); ok {
 			remaining = time.Until(deadline)
@@ -470,7 +474,7 @@ func (p *Proxy) handle(ctx context.Context, raw net.Conn) {
 	}
 	startedAt := time.Now().UTC()
 	meter := &sessionMeter{lastWrite: startedAt}
-	session := ActiveSession{meter: meter, ID: sessionID, ClientIP: host, Domain: serverName, ConnectedAt: startedAt}
+	session := ActiveSession{origin: upstream.RemoteAddr().String(), meter: meter, ID: sessionID, ClientIP: host, Domain: serverName, ConnectedAt: startedAt}
 	if p.sessionDetails == nil {
 		p.sessionDetails = make(map[string]ActiveSession)
 	}
