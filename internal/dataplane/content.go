@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net"
+	"net/netip"
 	"time"
 
 	"github.com/google/nftables"
@@ -83,10 +84,14 @@ func (n *NFT) queueContent(grants []client.AccessGrant, extra *client.Lease) err
 			return err
 		}
 		add := func(l client.Lease) {
-			if l.Domain == "" {
+			ip, _ := netip.ParseAddr(l.DestinationIP)
+			result := state.SocialIP(mode, ip)
+			if !result.Deny && l.Domain == "" {
 				return
 			}
-			result := state.Check(mode, l.Domain)
+			if !result.Deny {
+				result = state.Check(mode, l.Domain)
+			}
 			if !result.Deny && result.Target == "" {
 				return
 			}
