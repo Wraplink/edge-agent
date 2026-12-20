@@ -218,7 +218,7 @@ func TestGamingProxyOriginFailover(t *testing.T) {
 		},
 		DialTimeout: time.Second,
 	}
-	p.ReplaceBlockList(nil)
+	p.ReplacePolicy(nil, map[string]string{}, true)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- p.Serve(ctx, listener) }()
@@ -235,6 +235,19 @@ func TestGamingProxyOriginFailover(t *testing.T) {
 		return (&net.Dialer{}).DialContext(ctx, network, listener.Addr().String())
 	}
 	c := &http.Client{Transport: transport, Timeout: 5 * time.Second}
+	for _, policy := range []struct {
+		names map[string]string
+		all   bool
+	}{
+		{nil, false}, {map[string]string{}, false}, {map[string]string{"example.com": "route"}, true}, {map[string]string{"example.com": "specific_ip"}, true}, {map[string]string{"example.com": "hijack"}, true},
+	} {
+		p.ReplacePolicy([]string{}, policy.names, policy.all)
+		if response, err := c.Get("https://example.com/"); err == nil {
+			response.Body.Close()
+			t.Fatal("direct dynamic forwarding bypassed policy")
+		}
+	}
+	p.ReplacePolicy([]string{}, map[string]string{}, true)
 	response, err := c.Get("https://example.com/")
 	if err != nil {
 		t.Fatal(err)
