@@ -2,8 +2,8 @@ name: Slack project reporting
 on:
   issues:
     types: [opened, reopened, closed]
-  pull_request_target:
-    types: [opened, reopened, closed, ready_for_review]
+  pull_request:
+    types: [opened, reopened, closed, ready_for_review, synchronize]
   workflow_run:
     workflows: [CI]
     types: [completed]
@@ -13,13 +13,28 @@ permissions:
   contents: read
 
 jobs:
+  validate:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 -B scripts/test_notify_slack.py
+
   report:
-    if: ${{ github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.name != 'Slack project reporting') }}
+    if: >-
+      github.event.action != 'synchronize' &&
+      (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'failure')
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
       - uses: actions/checkout@v4
         with:
+          # Never execute a PR's notifier with the webhook secret.
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
           persist-credentials: false
       - name: Send Slack notification
         env:
