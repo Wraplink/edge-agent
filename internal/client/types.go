@@ -90,14 +90,16 @@ type HeartbeatRequest struct {
 }
 
 type HeartbeatResponse struct {
-	BlockedDomains      []string      `json:"blocked_domains"`
-	OK                  bool          `json:"ok"`
-	Registered          bool          `json:"registered"`
-	Revision            uint64        `json:"revision"`
-	ReleaseLeaseIDs     []string      `json:"release_lease_ids,omitempty"`
-	EntitlementEnforced bool          `json:"entitlement_enforced"`
-	EntitlementRevision uint64        `json:"entitlement_revision"`
-	Entitlements        []AccessGrant `json:"entitlements,omitempty"`
+	GamingPolicies      map[string]string `json:"gaming_policies"`
+	GamingHijackAll     bool              `json:"gaming_hijack_all"`
+	BlockedDomains      []string          `json:"blocked_domains"`
+	OK                  bool              `json:"ok"`
+	Registered          bool              `json:"registered"`
+	Revision            uint64            `json:"revision"`
+	ReleaseLeaseIDs     []string          `json:"release_lease_ids,omitempty"`
+	EntitlementEnforced bool              `json:"entitlement_enforced"`
+	EntitlementRevision uint64            `json:"entitlement_revision"`
+	Entitlements        []AccessGrant     `json:"entitlements,omitempty"`
 }
 
 // ---------- Report ----------

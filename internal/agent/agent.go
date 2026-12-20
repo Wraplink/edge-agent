@@ -483,7 +483,13 @@ func (a *Agent) sendHeartbeat(ctx context.Context) error {
 	}
 
 	// Apply the complete policy before refreshing access grants.
-	if forwarder, ok := a.sniForwarder.(interface{ ReplaceBlockList([]string) }); ok {
+	if proxy, ok := a.sniForwarder.(interface {
+		ReplacePolicy([]string, map[string]string, bool)
+	}); ok {
+		if response.BlockedDomains != nil {
+			proxy.ReplacePolicy(response.BlockedDomains, response.GamingPolicies, response.GamingHijackAll)
+		}
+	} else if forwarder, ok := a.sniForwarder.(interface{ ReplaceBlockList([]string) }); ok {
 		if response.BlockedDomains != nil {
 			forwarder.ReplaceBlockList(response.BlockedDomains)
 		}

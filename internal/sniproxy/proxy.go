@@ -63,6 +63,11 @@ type Proxy struct {
 	mu                 sync.RWMutex
 	blocked            map[string]struct{}
 	blockListExpires   time.Time
+	gamingPolicies     map[string]string
+	gamingWildcards    []string
+	hijackAll          bool
+	dynamicSessions    map[net.Conn]bool
+	gamingSessions     map[net.Conn]bool
 	targets            map[string]string
 	sessions           map[string]map[net.Conn]struct{}
 	active             map[net.Conn]struct{}
@@ -73,6 +78,10 @@ type Proxy struct {
 
 // ReplaceBlockList atomically replaces the global suffix block list.
 func (p *Proxy) ReplaceBlockList(domains []string) {
+	p.ReplacePolicy(domains, nil, false)
+}
+
+func (p *Proxy) ReplacePolicy(domains []string, policies map[string]string, hijackAll bool) {
 	next := make(map[string]struct{}, len(domains))
 	for _, name := range domains {
 		name = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(name)), ".")
@@ -81,6 +90,14 @@ func (p *Proxy) ReplaceBlockList(domains []string) {
 		}
 	}
 	p.mu.Lock()
+	p.gamingPolicies = policies
+	p.hijackAll = policies != nil && hijackAll
+	p.gamingWildcards = nil
+	for pattern := range policies {
+		if strings.Contains(pattern, "*") {
+			p.gamingWildcards = append(p.gamingWildcards, pattern)
+		}
+	}
 	p.blocked = next
 	ttl := p.BlockListTTL
 	if ttl <= 0 {
@@ -89,8 +106,14 @@ func (p *Proxy) ReplaceBlockList(domains []string) {
 	p.blockListExpires = time.Now().Add(ttl)
 	var closeList []net.Conn
 	for name, sessions := range p.sessions {
-		if p.blockedLocked(name) {
-			for conn := range sessions {
+		blocked := p.blockedLocked(name)
+		for conn := range sessions {
+			deny := blocked
+			if p.gamingSessions[conn] && p.gamingPolicies != nil {
+				target, dynamic := p.destinationLocked(name, true)
+				deny = target == "" && !dynamic
+			}
+			if deny || (p.dynamicSessions[conn] && !p.dynamicAllowedLocked(name)) {
 				closeList = append(closeList, conn)
 			}
 		}
@@ -360,8 +383,9 @@ func (p *Proxy) handle(ctx context.Context, raw net.Conn) {
 		return
 	}
 	p.mu.RLock()
-	target := p.targets[serverName]
-	blocked := p.blockedLocked(serverName)
+	gaming := p.Access.GamingAllowed(host)
+	target, dynamic := p.destinationLocked(serverName, gaming)
+	blocked := p.clientBlockedLocked(serverName, gaming) || (target == "" && !dynamic)
 	p.mu.RUnlock()
 	if blocked {
 		log.Printf("SNI reject: stage=block_policy domain=%q", serverName)
@@ -370,7 +394,7 @@ func (p *Proxy) handle(ctx context.Context, raw net.Conn) {
 	if p.contentDenied(host, serverName) {
 		return
 	}
-	dynamic := target == ""
+
 	var candidates []string
 	if dynamic {
 		if (p.GamingResolve == nil && p.GamingCandidates == nil) || !p.Access.GamingAllowed(host) {
@@ -392,20 +416,22 @@ func (p *Proxy) handle(ctx context.Context, raw net.Conn) {
 			return
 		}
 	}
-	validTarget := func(current string) bool {
+	validTarget := func() bool {
+		isGaming := p.Access.GamingAllowed(host)
+		current, allowedDynamic := p.destinationLocked(serverName, isGaming)
 		if p.contentDenied(host, serverName) {
 			return false
 		}
-		if p.blockedLocked(serverName) {
+		if p.clientBlockedLocked(serverName, isGaming) {
 			return false
 		}
 		if dynamic {
-			return current == "" && p.Access.GamingAllowed(host)
+			return allowedDynamic
 		}
 		return current == target && p.Access.Allowed(host)
 	}
 	p.mu.Lock()
-	if !validTarget(p.targets[serverName]) {
+	if !validTarget() {
 		p.mu.Unlock()
 		return
 	}
@@ -416,9 +442,23 @@ func (p *Proxy) handle(ctx context.Context, raw net.Conn) {
 		p.sessions[serverName] = make(map[net.Conn]struct{})
 	}
 	p.sessions[serverName][raw] = struct{}{}
+	if gaming {
+		if p.gamingSessions == nil {
+			p.gamingSessions = make(map[net.Conn]bool)
+		}
+		p.gamingSessions[raw] = true
+	}
+	if dynamic {
+		if p.dynamicSessions == nil {
+			p.dynamicSessions = make(map[net.Conn]bool)
+		}
+		p.dynamicSessions[raw] = true
+	}
 	p.mu.Unlock()
 	defer func() {
 		p.mu.Lock()
+		delete(p.gamingSessions, raw)
+		delete(p.dynamicSessions, raw)
 		delete(p.sessions[serverName], raw)
 		if len(p.sessions[serverName]) == 0 {
 			delete(p.sessions, serverName)
@@ -456,7 +496,7 @@ func (p *Proxy) handle(ctx context.Context, raw net.Conn) {
 	}
 	defer upstream.Close()
 	p.mu.RLock()
-	stillAllowed := validTarget(p.targets[serverName])
+	stillAllowed := validTarget()
 	p.mu.RUnlock()
 	if !stillAllowed {
 		return
@@ -601,7 +641,7 @@ func (p *Proxy) handle(ctx context.Context, raw net.Conn) {
 				return
 			case <-ticker.C:
 				p.mu.RLock()
-				allowed := validTarget(p.targets[serverName])
+				allowed := validTarget()
 				p.mu.RUnlock()
 				if !allowed {
 					_ = raw.Close()
@@ -676,4 +716,69 @@ func (r *helloReader) SetReadDeadline(time.Time) error {
 
 func (r *helloReader) SetWriteDeadline(time.Time) error {
 	return nil
+}
+
+// Resolve the TLS name again after dialing and during session checks.
+// Wildcards can only be non-allocation policies. All matching blocks win.
+func (p *Proxy) destinationLocked(name string, gaming bool) (string, bool) {
+	if !gaming || p.gamingPolicies == nil {
+		return p.targets[name], false
+	}
+	nearest := ""
+	for suffix := name; suffix != ""; {
+		mode := p.gamingPolicies[suffix]
+		if mode == "block" {
+			return "", false
+		}
+		if mode != "" && nearest == "" {
+			nearest = suffix
+		}
+		_, suffix, _ = strings.Cut(suffix, ".")
+	}
+	for _, pattern := range p.gamingWildcards {
+		if (nearest != name || p.gamingPolicies[pattern] == "block") && wildcardMatch(pattern, name) {
+			return "", false
+		}
+	}
+	if nearest != "" {
+		if p.gamingPolicies[nearest] == "hijack" {
+			return p.targets[nearest], false
+		}
+		return "", false
+	}
+	return "", p.hijackAll
+}
+
+func (p *Proxy) dynamicAllowedLocked(name string) bool {
+	_, ok := p.destinationLocked(name, true)
+	return ok
+}
+
+// Each star matches complete labels; each star consumes one or more labels.
+// Dynamic programming bounds work even for patterns with multiple stars.
+func wildcardMatch(pattern, name string) bool {
+	p, n := strings.Split(pattern, "."), strings.Split(name, ".")
+	prev := make([]bool, len(n)+1)
+	prev[0] = true
+	for _, label := range p {
+		next := make([]bool, len(n)+1)
+		for j := 1; j <= len(n); j++ {
+			if label == "*" {
+				next[j] = n[j-1] != "" && (prev[j-1] || next[j-1])
+			} else {
+				next[j] = prev[j-1] && label == n[j-1]
+			}
+		}
+		prev = next
+	}
+	return prev[len(n)]
+}
+
+// The legacy list includes blocks scoped to other modes. For Gaming,
+// destinationLocked checks the scoped snapshot, including managed blocks.
+func (p *Proxy) clientBlockedLocked(name string, gaming bool) bool {
+	if gaming && p.gamingPolicies != nil {
+		return !time.Now().Before(p.blockListExpires)
+	}
+	return p.blockedLocked(name)
 }

@@ -398,3 +398,7 @@ docker compose logs --tail=100 edge-agent
 ```
 
 Before enabling production traffic, verify an entitled client's blocked domain returns REFUSED with no answers, a blocked subdomain is denied even with a child routing policy, an allowed domain returns the expected edge addresses, and existing blocked TLS sessions terminate. Do not treat successful DNS resolution alone as proof that a game is reachable.
+
+The local gaming_dynamic option advertises capability only. Registered heartbeats supply gaming_policies and gaming_hijack_all. Missing policy maps deny dynamic SNI. Explicit Gaming names, wildcard exceptions and parent policies take priority. Dynamic sessions close when no longer allowed. Verify direct TLS rejection under Selective even with a valid Gaming grant. A dynamic origin lookup should occur only for an unmatched name under Hijack All.
+
+Drain old nodes before upgrading agents and controllers together. Old controllers can issue unusable dynamic answers to upgraded agents. Old agents ignore the gate. Wait for fresh policy heartbeats and cached DNS expiry before reopening traffic. Keep the usage outbox, reservations and identity across rollback. See DNS Control docs/gaming-strategy.md for the full sequence and console checks.

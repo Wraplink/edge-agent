@@ -102,3 +102,7 @@ the matching NETWORK_USAGE_INGEST_KEY. Full Route drain also requires
 backend.route_usage_enabled in existing YAML. Keep the volume and the same
 agent ID through cutover. Unknown writes and lost counters require review
 in Backend's admin network usage holds endpoint.
+
+## Gaming DNS strategy
+
+See [Gaming forwarding](docs/new-agent-setup.md#gaming-mode-and-global-block-policies). Dynamic capability requires explicit authorization from DNS Control.

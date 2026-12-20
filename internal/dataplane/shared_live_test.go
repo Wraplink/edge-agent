@@ -64,7 +64,7 @@ func TestLiveSharedQuotaNode(t *testing.T) {
 			p.GamingResolve = func(context.Context, string) (string, error) {
 				return os.Getenv("WRAPLINK_LIVE_QUOTA_ORIGIN"), nil
 			}
-			p.ReplaceBlockList(nil)
+			p.ReplacePolicy(nil, map[string]string{}, true)
 		} else if err := p.Register("echo.test", os.Getenv("WRAPLINK_LIVE_QUOTA_ORIGIN")); err != nil {
 			t.Fatal(err)
 		}

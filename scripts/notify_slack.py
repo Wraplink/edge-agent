@@ -25,7 +25,7 @@ def main():
         if action not in ("opened", "reopened", "closed"):
             return 0
         message = f"🎫 Issue {action} · {repo}: #{issue.get('number')} {clean(issue.get('title'))}\n{issue.get('html_url', '')}"
-    elif kind == "pull_request_target":
+    elif kind == "pull_request":
         pr = event.get("pull_request", {})
         if action == "closed" and pr.get("merged"):
             action = "merged"

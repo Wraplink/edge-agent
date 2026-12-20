@@ -82,3 +82,43 @@ func TestBlockListRevokesMatchingSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestGamingPolicyTransitions(t *testing.T) {
+	p := &Proxy{}
+	p.ReplaceBlockList([]string{})
+	if p.dynamicAllowedLocked("open.example") {
+		t.Fatal("legacy policy allowed dynamic access")
+	}
+	p.ReplacePolicy([]string{}, map[string]string{"fixed.example": "specific_ip", "*.game.example": "normal"}, true)
+	if !p.dynamicAllowedLocked("open.example") || p.dynamicAllowedLocked("x.fixed.example") || p.dynamicAllowedLocked("x.y.game.example") {
+		t.Fatal("incorrect dynamic scope")
+	}
+	a, b := net.Pipe()
+	defer b.Close()
+	defer a.Close()
+	p.sessions = map[string]map[net.Conn]struct{}{"open.example": {a: {}}}
+	p.dynamicSessions = map[net.Conn]bool{a: true}
+	p.ReplacePolicy([]string{}, nil, false)
+	b.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := b.Read(make([]byte, 1)); err != io.EOF {
+		t.Fatalf("dynamic stream survived: %v", err)
+	}
+}
+
+func TestGamingManagedParentAndExceptions(t *testing.T) {
+	p := &Proxy{targets: map[string]string{"game.example": "managed", "dev.example": "developer"}}
+	for _, all := range []bool{false, true} {
+		p.ReplacePolicy([]string{}, map[string]string{"game.example": "hijack", "*.except.game.example": "normal", "x.except.game.example": "hijack", "blocked.game.example": "block", "route.example": "route"}, all)
+		for name, want := range map[string]string{"play.game.example": "managed", "x.except.game.example": "", "y.except.game.example": "", "blocked.game.example": "", "route.example": ""} {
+			if target, dynamic := p.destinationLocked(name, true); target != want || dynamic {
+				t.Fatalf("%s: %q dynamic=%v", name, target, dynamic)
+			}
+		}
+		if target, dynamic := p.destinationLocked("dev.example", false); target != "developer" || dynamic {
+			t.Fatal("developer changed")
+		}
+		if target, dynamic := p.destinationLocked("dev.example", true); target != "" || dynamic != all {
+			t.Fatal("developer-only policy leaked")
+		}
+	}
+}
