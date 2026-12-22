@@ -5,3 +5,6 @@
 
 # Local runtime configuration
 /config.yml
+
+# Local native Origin DNS TLS material
+/tls/
