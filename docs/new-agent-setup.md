@@ -78,6 +78,8 @@ Initially use `EDGE_ROUTE_CAPACITY=0` and `backend.route_public_ips: []`. Full R
 
 ## 4. Start
 
+For agents using native origin DNS TLS, complete the [certificate setup below](#cloudflare-dns-01-certificate-setup-debian-13) first and use `bash scripts/deploy.sh` (which automatically includes the TLS overlay), or use the explicit two-file Compose commands in the Gaming DNS resolver endpoint section. The following base-only startup commands are for agents without native TLS. Keep the TLS overlay on every subsequent Compose recreation for TLS-enabled agents.
+
 ```bash
 docker compose -f docker-compose.yml config --quiet
 docker compose -f docker-compose.yml up -d --build
@@ -261,7 +263,7 @@ Set `WRAPLINK_SHARED_ALLOCATIONS_ENABLED=true` in `.env.local` only during coord
 
 ## Gaming DNS resolver endpoint
 
-Native HTTPS requires no reverse proxy on the edge. Configure a public DNS-only hostname pointing to the edge and obtain a trusted certificate for it (for example via ACME DNS-01). Store the PEM full chain and private key in a private directory `./tls` (never commit these files). Set the directory permissions to 0700 and private key to 0600. Alternatively set EDGE_ORIGIN_TLS_DIR in .env.local to an absolute certificate directory. Copy actual PEM files, not broken Certbot symlinks.
+Native HTTPS requires no reverse proxy on the edge. Configure a public DNS-only hostname pointing to the edge and obtain a trusted certificate for it (for example via ACME DNS-01). Store the PEM full chain and private key in `./tls` in the edge-agent project directory, next to `config.yml`. Set the directory permissions to 0700 and private key to 0600. `docker-compose.tls.yml` mounts this directory read-only at `/etc/edge-agent/tls`. Set `EDGE_ORIGIN_TLS_DIR=./tls` in `.env.local` or leave it unset to use the default. An absolute certificate directory remains supported for existing deployments. Copy actual PEM files, not Certbot symlinks, and never commit the certificates or private key.
 
 ```yaml
 origin_dns:
@@ -322,17 +324,18 @@ Replace the email with your real administrative address. DNS-01 does not require
 
 ### Install and renew the certificate
 
-Use an external private directory to avoid committing PEM files. The supplied Compose file runs as root; if you override its user, grant that user narrowly scoped read access.
+Copy the issued certificate and private key into the project-local `./tls` directory, alongside `config.yml`. The renewal hook below performs the initial copy and refreshes the same files on every successful renewal. The supplied Compose file runs as root; if you override its user, grant that user narrowly scoped read access. The `tls/` directory is excluded from Git and Docker build contexts; never force-add its contents.
 
 ```bash
-sudo install -d -m 700 /etc/wraplink/edge-origin-tls
+cd /opt/wraplink/edge-agent
+sudo install -d -m 700 ./tls
 sudo install -d -m 755 /etc/letsencrypt/renewal-hooks/deploy
 sudo tee /etc/letsencrypt/renewal-hooks/deploy/wraplink-edge-origin.sh >/dev/null <<'EOF'
 #!/bin/sh
 set -eu
 lineage=/etc/letsencrypt/live/edge-eu-02-resolver.wraplink.ir
 [ "${RENEWED_LINEAGE:-}" = "$lineage" ] || exit 0
-dest=/etc/wraplink/edge-origin-tls
+dest=/opt/wraplink/edge-agent/tls
 install -m 644 "$lineage/fullchain.pem" "$dest/fullchain.pem.new"
 install -m 600 "$lineage/privkey.pem" "$dest/privkey.pem.new"
 mv -f "$dest/fullchain.pem.new" "$dest/fullchain.pem"
@@ -345,12 +348,29 @@ sudo systemctl enable --now certbot.timer
 sudo certbot renew --dry-run
 ```
 
-Adjust the lineage if Certbot reports a different certificate name. The hook copies real PEM files and replaces each file separately; a handshake during the brief replacement window can fail. The agent reloads the pair on new handshakes. The dry run verifies ACME renewal, not the deploy hook; the manual invocation above verifies the copy operation.
+If your checkout is not `/opt/wraplink/edge-agent`, adjust both the `cd` command and the absolute `dest` in the hook to your actual project directory (Certbot renewal hooks can run from a different working directory). Adjust the lineage if Certbot reports a different certificate name. The hook copies real PEM files and replaces each file separately; a handshake during the brief replacement window can fail. The agent reloads the pair on new handshakes. The dry run verifies ACME renewal, not the deploy hook; the manual invocation above verifies the copy operation.
+
+After the initial hook invocation, verify that both files exist:
+
+```bash
+sudo ls -l ./tls/fullchain.pem ./tls/privkey.pem
+```
+
+The project layout should be:
+
+```text
+edge-agent/
+├── config.yml
+├── .env.local
+└── tls/
+    ├── fullchain.pem
+    └── privkey.pem
+```
 
 Add to the private `.env.local`:
 
 ```dotenv
-EDGE_ORIGIN_TLS_DIR=/etc/wraplink/edge-origin-tls
+EDGE_ORIGIN_TLS_DIR=./tls
 EDGE_ORIGIN_DNS_PUBLIC_URL=https://edge-eu-02-resolver.wraplink.ir:9092
 DNS_ORIGIN_AGENT_TOKEN=<shared-secret-at-least-32-characters>
 ```
