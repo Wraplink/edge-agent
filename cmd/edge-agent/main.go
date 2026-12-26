@@ -82,7 +82,7 @@ func main() {
 	}
 	dnsClient.SetDiagnostics(client.Diagnostics{
 		OriginDNSURL:         cfg.OriginDNS.PublicURL,
-		AdvertisedIPs:        cfg.Edge.Addresses,
+		AdvertisedIPs:        sniAddresses,
 		UpstreamDNS:          cfg.Edge.UpstreamDNS,
 		SNIEnabled:           cfg.Edge.SNI.Enabled,
 		GamingDynamicEnabled: cfg.Edge.SNI.Enabled && cfg.Edge.SNI.GamingDynamic,
@@ -148,7 +148,7 @@ func main() {
 			URL: cfg.Backend.URL,
 			Key: cfg.Backend.ControlKey,
 			Diagnostics: inventory.AgentDiagnostics{
-				AdvertisedIPs:        cfg.Edge.Addresses,
+				AdvertisedIPs:        sniAddresses,
 				SNIEnabled:           cfg.Edge.SNI.Enabled,
 				GamingDynamicEnabled: cfg.Edge.SNI.Enabled && cfg.Edge.SNI.GamingDynamic,
 			},
