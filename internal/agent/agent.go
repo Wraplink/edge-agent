@@ -50,6 +50,8 @@ type Agent struct {
 	sharedAllocations       *client.SharedAllocations
 	routeInventory          *inventory.Client
 	routeInventoryWithdrawn bool
+	adminDisabled           bool
+	adminVersion            string
 	backendHealth           *inventory.AgentHealthClient
 	routePublicIPs          []string
 
@@ -482,6 +484,20 @@ func (a *Agent) sendHeartbeat(ctx context.Context) error {
 		return err
 	}
 
+	if a.sharedAllocations == nil && a.backendHealth != nil {
+		if a.adminDisabled {
+			var errs []error
+			for _, id := range leaseIDs {
+				errs = append(errs, a.releaseLease(ctx, id))
+			}
+			errs = append(errs, a.replaceEntitlements(ctx, true, 0, nil))
+			if err := errors.Join(errs...); err != nil {
+				return err
+			}
+			a.backendHealth.Applied = a.adminVersion
+			return client.ErrNodeDisabled
+		}
+	}
 	// Apply the complete policy before refreshing access grants.
 	if proxy, ok := a.sniForwarder.(interface {
 		ReplacePolicy([]string, map[string]string, bool)
@@ -497,6 +513,26 @@ func (a *Agent) sendHeartbeat(ctx context.Context) error {
 
 	var reconcileErrs []error
 
+	if a.sharedAllocations != nil {
+		release, err := a.sharedAllocations.Heartbeat(ctx, leaseIDs)
+		if errors.Is(err, client.ErrNodeDisabled) {
+			for _, id := range leaseIDs {
+				reconcileErrs = append(reconcileErrs, a.releaseLease(ctx, id))
+			}
+			if releaseErr := errors.Join(reconcileErrs...); releaseErr != nil {
+				return releaseErr
+			}
+			if revokeErr := a.replaceEntitlements(ctx, true, 0, nil); revokeErr != nil {
+				return revokeErr
+			}
+			a.sharedAllocations.Applied()
+			return err
+		}
+		if err != nil {
+			return err
+		}
+		response.ReleaseLeaseIDs = release
+	}
 	if !response.EntitlementEnforced {
 		if err := a.replaceEntitlements(ctx, true, 0, nil); err != nil {
 			return fmt.Errorf("disable unsafe access: %w", err)
@@ -515,13 +551,6 @@ func (a *Agent) sendHeartbeat(ctx context.Context) error {
 		}
 	}
 
-	if a.sharedAllocations != nil {
-		release, err := a.sharedAllocations.Heartbeat(ctx, leaseIDs)
-		if err != nil {
-			return err
-		}
-		response.ReleaseLeaseIDs = release
-	}
 	for _, leaseID := range response.ReleaseLeaseIDs {
 		if err := a.releaseLease(ctx, leaseID); err != nil {
 			reconcileErrs = append(reconcileErrs, fmt.Errorf("release lease %s: %w", leaseID, err))
@@ -536,7 +565,14 @@ func (a *Agent) sendHeartbeat(ctx context.Context) error {
 		}
 	}
 
-	return errors.Join(reconcileErrs...)
+	err = errors.Join(reconcileErrs...)
+	if err == nil && a.sharedAllocations == nil && a.backendHealth != nil {
+		a.backendHealth.Applied = a.adminVersion
+	}
+	if err == nil && a.sharedAllocations != nil {
+		a.sharedAllocations.Applied()
+	}
+	return err
 }
 
 func (a *Agent) entitlementSyncRequired(response client.HeartbeatResponse) bool {
@@ -839,6 +875,7 @@ func (a *Agent) syncBackendHealth(ctx context.Context, initial bool) {
 	if a.backendHealth == nil {
 		return
 	}
+	a.backendHealth.State = func(disabled bool, version string) { a.adminDisabled = disabled; a.adminVersion = version }
 	var err error
 	if initial {
 		err = a.backendHealth.Register(ctx, a.id, a.region, a.sniCapacity, a.routeCapacity)
@@ -850,6 +887,10 @@ func (a *Agent) syncBackendHealth(ctx context.Context, initial bool) {
 		}
 	}
 	if err != nil {
+		if a.sharedAllocations == nil {
+			a.adminDisabled = true
+			a.adminVersion = ""
+		}
 		log.Printf("agent: Backend health synchronization failed: %v", err)
 	}
 	readiness := a.routeReadiness()

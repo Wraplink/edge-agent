@@ -8,13 +8,16 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
 // SharedAllocations transports lease operations independently of DNS
 // registration, origin resolution and entitlement synchronization.
 type SharedAllocations struct {
+	applied, received       atomic.Int64
 	sharedQuota             bool
 	baseURL, agentID, token string
 	httpClient              *http.Client
@@ -40,6 +43,7 @@ func (c *SharedAllocations) post(ctx context.Context, operation string, body any
 	if err != nil {
 		return err
 	}
+	req.Header.Set("X-Node-Applied", strconv.FormatInt(c.applied.Load(), 10))
 	req.Header.Set("Content-Type", "application/json")
 	if c.sharedQuota {
 		req.Header.Set("X-WrapLink-Edge-Quota", "v1")
@@ -81,10 +85,21 @@ func (c *SharedAllocations) Report(ctx context.Context, report ReportRequest) er
 	return c.post(ctx, "report", report, nil)
 }
 
+var ErrNodeDisabled = fmt.Errorf("node administratively disabled")
+
 func (c *SharedAllocations) Heartbeat(ctx context.Context, ids []string) ([]string, error) {
 	var response struct {
-		Release []string `json:"release_lease_ids"`
+		Version  int64    `json:"version"`
+		Disabled bool     `json:"disabled"`
+		Release  []string `json:"release_lease_ids"`
 	}
 	err := c.post(ctx, "heartbeat", map[string][]string{"lease_ids": ids}, &response)
+	if err == nil {
+		c.received.Store(response.Version)
+	}
+	if err == nil && response.Disabled {
+		return ids, ErrNodeDisabled
+	}
 	return response.Release, err
 }
+func (c *SharedAllocations) Applied() { c.applied.Store(c.received.Load()) }

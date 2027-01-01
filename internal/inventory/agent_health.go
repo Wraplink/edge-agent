@@ -30,6 +30,8 @@ type AgentDiagnostics struct {
 }
 
 type AgentHealthClient struct {
+	Applied     string
+	State       func(bool, string)
 	Diagnostics AgentDiagnostics
 	URL         string
 	Key         string
@@ -45,6 +47,7 @@ func (c AgentHealthClient) post(ctx context.Context, path string, payload any) e
 	if err != nil {
 		return err
 	}
+	req.Header.Set("X-Node-Applied", c.Applied)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Network-Control-Key", c.Key)
 	httpClient := c.HTTPClient
@@ -59,6 +62,9 @@ func (c AgentHealthClient) post(ctx context.Context, path string, payload any) e
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
 		return &HealthHTTPError{StatusCode: resp.StatusCode, Detail: string(body)}
+	}
+	if c.State != nil {
+		c.State(resp.Header.Get("X-Node-Disabled") == "true", resp.Header.Get("X-Node-Version"))
 	}
 	return nil
 }

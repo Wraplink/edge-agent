@@ -86,3 +86,16 @@ func TestSharedAllocationRejectsUnauthorized(t *testing.T) {
 		t.Fatal("unauthorized poll accepted")
 	}
 }
+func TestDisabledHeartbeatReleasesAll(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(`{"disabled":true}`)) }))
+	defer server.Close()
+	c, err := NewSharedAllocations(server.URL, "edge-test", "test-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.httpClient.Transport = server.Client().Transport
+	ids, err := c.Heartbeat(context.Background(), []string{"sni", "route"})
+	if err != ErrNodeDisabled || len(ids) != 2 {
+		t.Fatal(err, ids)
+	}
+}
