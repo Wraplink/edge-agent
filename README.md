@@ -110,3 +110,8 @@ See [Gaming forwarding](docs/new-agent-setup.md#gaming-mode-and-global-block-pol
 ## Administrative lifecycle
 
 Upgrade with Backend schema 152 and DNS Control before operating the switch. Keep the stable agent ID and existing Backend health and shared allocation credentials. A disabled heartbeat releases forwarding leases and clears entitlement grants. Registration and health reports continue. The next successful poll acknowledges the applied revision. Confirm inventory and listener readiness before enabling. TCP and UDP flows may need to reconnect. A failed control cycle clears access rather than extending stale grants.
+
+## Centralized provisioning
+
+See the [Platform operator guide](https://github.com/Wraplink/platform/blob/main/docs/node-provisioning.md) before installing or upgrading. Preserve existing IDs and environment files. Stage existing DNS identities on schema 152 before Backend migration 153. New registrations on the upgraded Backend remain disabled while heartbeats and configuration sync continue. Complete controlled validation from Platform, then explicitly enable in Network administration or the wizard. Never store real environment files, private keys or inventory in Git.
+Before pulling this release, save .env.local outside the checkout with owner-only permissions. This release removes the tracked copy. Restore your per-host file after checkout and rotate any credentials previously committed.
