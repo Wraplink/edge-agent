@@ -106,3 +106,7 @@ in Backend's admin network usage holds endpoint.
 ## Gaming DNS strategy
 
 See [Gaming forwarding](docs/new-agent-setup.md#gaming-mode-and-global-block-policies). Dynamic capability requires explicit authorization from DNS Control.
+
+## Administrative lifecycle
+
+Upgrade with Backend schema 152 and DNS Control before operating the switch. Keep the stable agent ID and existing Backend health and shared allocation credentials. A disabled heartbeat releases forwarding leases and clears entitlement grants. Registration and health reports continue. The next successful poll acknowledges the applied revision. Confirm inventory and listener readiness before enabling. TCP and UDP flows may need to reconnect. A failed control cycle clears access rather than extending stale grants.
